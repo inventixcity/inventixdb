@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include "buffer_pool.h"
 
+// Node fields sit at unaligned offsets (the leaf header is 10 bytes and each
+// cell is 516), so 32-bit fields are accessed through a 1-byte-aligned type.
+// Plain uint32_t loads from these addresses are undefined behaviour and fault
+// on strict-alignment targets.
+typedef uint32_t __attribute__((aligned(1))) node_u32;
+
 // Node Type Constants
 #define NODE_INTERNAL 0
 #define NODE_LEAF 1
@@ -77,9 +83,9 @@ Cursor* table_start(Table* table);
 void print_leaf_node(void* node);
 
 // Node Accessors (Exposed for testing)
-uint32_t* leaf_node_num_cells(void* node);
+node_u32* leaf_node_num_cells(void* node);
 void* leaf_node_cell(void* node, uint32_t cell_num);
-uint32_t* leaf_node_key(void* node, uint32_t cell_num);
+node_u32* leaf_node_key(void* node, uint32_t cell_num);
 void* leaf_node_value(void* node, uint32_t cell_num);
 
 #endif

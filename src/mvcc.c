@@ -23,6 +23,8 @@ static void usleep_ms(unsigned int usec) {
     Sleep(usec / 1000);
 }
 #define usleep usleep_ms
+#else
+#include <unistd.h>
 #endif
 
 #include "mvcc.h"

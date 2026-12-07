@@ -30,8 +30,6 @@ docs/*.html
 # Test Files & Artifacts
 check.sql
 test_*.sql
-tests/
-src/test_*.c
 src/test_*.o
 
 # VS Code

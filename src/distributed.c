@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <winsock2.h>
 #include "distributed.h"
 #include "storage.h" // For hash function
 #include "config.h"  // Configuration System
@@ -158,8 +157,8 @@ static char* send_to_worker_binary(int worker_idx, const char *query) {
 static char* send_to_worker_legacy(int worker_idx, const char *query) {
     if (worker_idx < 0 || worker_idx >= MAX_WORKERS) return strdup("Error: Invalid worker\n");
     
-    SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock == INVALID_SOCKET) return strdup("Error: Socket failed (Master)\n");
+    socket_t sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock == INVALID_SOCK) return strdup("Error: Socket failed (Master)\n");
     
     struct sockaddr_in server;
     server.sin_addr.s_addr = inet_addr(g_workers[worker_idx].ip);
@@ -169,7 +168,7 @@ static char* send_to_worker_legacy(int worker_idx, const char *query) {
     if (connect(sock, (struct sockaddr *)&server, sizeof(server)) < 0) {
         char err[64];
         sprintf(err, "Error: Connection to Worker %d failed\n", worker_idx);
-        closesocket(sock);
+        closesock(sock);
         return strdup(err);
     }
     
@@ -202,7 +201,7 @@ static char* send_to_worker_legacy(int worker_idx, const char *query) {
         }
     }
     
-    closesocket(sock);
+    closesock(sock);
     
     if (total > 0) return response;
     free(response);
