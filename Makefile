@@ -1,6 +1,16 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Iinclude
-LDFLAGS = -lws2_32 -lpthread -ladvapi32 -lmswsock
+CFLAGS = -Wall -Wextra
+override CPPFLAGS += -Iinclude
+LDFLAGS =
+
+# Winsock and the IOCP extensions only exist on Windows; POSIX builds use
+# the BSD socket API from libc.
+ifeq ($(OS),Windows_NT)
+    PLATFORM_LIBS = -lws2_32 -ladvapi32 -lmswsock
+else
+    PLATFORM_LIBS =
+endif
+LDLIBS = -lpthread -lm $(PLATFORM_LIBS)
 
 # ============================================================================
 # MODULES
@@ -89,44 +99,44 @@ TARGET_TEST_RUNNER = test_runner
 all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE)
 
 $(TARGET_CLI): $(OBJ_COMMON) $(OBJ_CLI) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_SERVER): $(OBJ_COMMON) $(OBJ_SERVER) $(OBJ_STORAGE_BTREE) $(OBJ_CLUSTER) $(OBJ_SECURITY) $(OBJ_MEMORY) $(OBJ_NETWORK) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_CLIENT): $(OBJ_CLIENT) $(OBJ_NETWORK) src/logger.o src/config.o $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_TEST_BTREE): $(OBJ_TEST_BTREE) $(OBJ_STORAGE_BTREE) src/logger.o src/config.o $(OBJ_SAFE_MEM) $(OBJ_ERROR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # ============================================================================
 # TEST RUNNER
 # ============================================================================
 $(TARGET_TEST_RUNNER): tests/test_runner.o $(OBJ_TEST_FRAMEWORK) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 tests/test_runner.o: tests/test_runner.c
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
 
 # Individual test executables
 test_memory: tests/test_memory.o $(OBJ_TEST_FRAMEWORK) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 test_network: tests/test_network.o $(OBJ_TEST_FRAMEWORK) $(OBJ_TIMEOUT) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 test_crash_recovery: tests/test_crash_recovery.o $(OBJ_TEST_FRAMEWORK) $(OBJ_STORAGE_BTREE) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o src/transaction.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 tests/test_memory.o: tests/test_memory.c
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
 
 tests/test_network.o: tests/test_network.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 tests/test_crash_recovery.o: tests/test_crash_recovery.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 ifeq ($(OS),Windows_NT)
     RM = del /q /f
