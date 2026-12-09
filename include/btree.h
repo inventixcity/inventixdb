@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include "buffer_pool.h"
 
+// Node fields sit at unaligned offsets (the leaf header is 10 bytes and each
+// cell is 516), so 32-bit fields are accessed through a 1-byte-aligned type.
+// Plain uint32_t loads from these addresses are undefined behaviour and fault
+// on strict-alignment targets.
+typedef uint32_t __attribute__((aligned(1))) node_u32;
+
 // Node Type Constants
 #define NODE_INTERNAL 0
 #define NODE_LEAF 1
@@ -20,7 +26,11 @@
 // Leaf Node Constants
 #define LEAF_NODE_NUM_CELLS_SIZE   sizeof(uint32_t)
 #define LEAF_NODE_NUM_CELLS_OFFSET (COMMON_NODE_HEADER_SIZE)
-#define LEAF_NODE_HEADER_SIZE      (COMMON_NODE_HEADER_SIZE + LEAF_NODE_NUM_CELLS_SIZE)
+// Page number of the next leaf to the right, for ordered scans. Page 0 is
+// always the root, so 0 doubles as "no next leaf".
+#define LEAF_NODE_NEXT_LEAF_SIZE   sizeof(uint32_t)
+#define LEAF_NODE_NEXT_LEAF_OFFSET (LEAF_NODE_NUM_CELLS_OFFSET + LEAF_NODE_NUM_CELLS_SIZE)
+#define LEAF_NODE_HEADER_SIZE      (COMMON_NODE_HEADER_SIZE + LEAF_NODE_NUM_CELLS_SIZE + LEAF_NODE_NEXT_LEAF_SIZE)
 
 // Table Structure
 typedef struct {
@@ -53,6 +63,11 @@ typedef struct {
 #define LEAF_NODE_SPACE_FOR_CELLS (PAGE_SIZE - LEAF_NODE_HEADER_SIZE)
 #define LEAF_NODE_MAX_CELLS       (LEAF_NODE_SPACE_FOR_CELLS / LEAF_NODE_CELL_SIZE)
 
+// A full leaf plus the incoming cell is divided between the old leaf (left)
+// and a new leaf (right).
+#define LEAF_NODE_RIGHT_SPLIT_COUNT ((LEAF_NODE_MAX_CELLS + 1) / 2)
+#define LEAF_NODE_LEFT_SPLIT_COUNT  ((LEAF_NODE_MAX_CELLS + 1) - LEAF_NODE_RIGHT_SPLIT_COUNT)
+
 // Internal Node Header Layout
 #define INTERNAL_NODE_NUM_KEYS_SIZE      sizeof(uint32_t)
 #define INTERNAL_NODE_NUM_KEYS_OFFSET    COMMON_NODE_HEADER_SIZE
@@ -64,22 +79,45 @@ typedef struct {
 #define INTERNAL_NODE_KEY_SIZE           sizeof(uint32_t)
 #define INTERNAL_NODE_CHILD_SIZE         sizeof(uint32_t)
 #define INTERNAL_NODE_CELL_SIZE          (INTERNAL_NODE_CHILD_SIZE + INTERNAL_NODE_KEY_SIZE)
-#define INTERNAL_NODE_MAX_CELLS          ((PAGE_SIZE - INTERNAL_NODE_HEADER_SIZE) / INTERNAL_NODE_CELL_SIZE) // Approximate
+#define INTERNAL_NODE_MAX_CELLS          ((PAGE_SIZE - INTERNAL_NODE_HEADER_SIZE) / INTERNAL_NODE_CELL_SIZE)
+
+// Each internal cell holds a child page and the largest key in that child's
+// subtree. The right child (in the header) holds every key above the last cell.
 
 // Function prototypes
 Table* db_open(const char* filename);
 void db_close(Table* table);
 
 void leaf_node_init(void* node);
-void leaf_node_insert(Cursor* cursor, uint32_t key, Row* value);
+void internal_node_init(void* node);
+
+// Inserts `value` under `key` at the cursor position found by table_find,
+// splitting the leaf when it is full. An existing key has its row replaced.
+// Returns 0 on success, -1 if the tree has no room (the tree is unchanged).
+int leaf_node_insert(Cursor* cursor, uint32_t key, Row* value);
+
+// Positions a cursor on `key`, or on the slot where it would be inserted.
 Cursor* table_find(Table* table, uint32_t key);
+// Positions a cursor on the smallest key; end_of_table is set if empty.
 Cursor* table_start(Table* table);
+// Copies the key and row under the cursor; either output may be NULL.
+void cursor_read(Cursor* cursor, uint32_t* key, Row* value);
+// Moves to the next key in order, following next-leaf links.
+void cursor_advance(Cursor* cursor);
 void print_leaf_node(void* node);
 
 // Node Accessors (Exposed for testing)
-uint32_t* leaf_node_num_cells(void* node);
+node_u32* leaf_node_num_cells(void* node);
 void* leaf_node_cell(void* node, uint32_t cell_num);
-uint32_t* leaf_node_key(void* node, uint32_t cell_num);
+node_u32* leaf_node_key(void* node, uint32_t cell_num);
 void* leaf_node_value(void* node, uint32_t cell_num);
+node_u32* leaf_node_next_leaf(void* node);
+uint8_t get_node_type(void* node);
+int is_node_root(void* node);
+node_u32* node_parent(void* node);
+node_u32* internal_node_num_keys(void* node);
+node_u32* internal_node_right_child(void* node);
+node_u32* internal_node_child(void* node, uint32_t child_num);
+node_u32* internal_node_key(void* node, uint32_t key_num);
 
 #endif

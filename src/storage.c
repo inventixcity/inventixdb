@@ -297,7 +297,9 @@ void kv_put(KVStore *store, const char *key, void *data, size_t size, ValueType 
                 
                 // New Engine Insert
                 Cursor* cursor = table_find(store->btree_table, id);
-                leaf_node_insert(cursor, id, &btree_row);
+                if (leaf_node_insert(cursor, id, &btree_row) != 0) {
+                    LOG_STORAGE(LOG_LEVEL_ERROR, "B+ tree is full, row %s was not stored in the tree", key);
+                }
                 free(cursor);
             }
         }

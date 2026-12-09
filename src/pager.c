@@ -33,7 +33,8 @@ Pager* pager_open(const char* filename) {
 
 void pager_read(Pager* pager, uint32_t page_num, void* out_data) {
     if (page_num >= TABLE_MAX_PAGES) {
-         printf("Tried to fetch page number out of bounds. %d > %d\n", page_num, TABLE_MAX_PAGES);
+         printf("Tried to fetch page number out of bounds. %u >= %d\n", page_num, TABLE_MAX_PAGES);
+         memset(out_data, 0, PAGE_SIZE);
          return; 
          // In real DB, we would grow file. Here we treat read OOB as error or empty?
          // Proper flow checks num_pages first.
@@ -69,10 +70,8 @@ void pager_close(Pager* pager) {
     free(pager);
 }
 
+// Pages handed out so far. This includes pages that are still only in the
+// buffer pool, so it can be ahead of the file length.
 uint32_t pager_get_num_pages(Pager* pager) {
-    // Refresh length
-    fseek(pager->file_descriptor, 0, SEEK_END);
-    pager->file_length = ftell(pager->file_descriptor);
-    pager->num_pages = pager->file_length / PAGE_SIZE;
     return pager->num_pages;
 }
