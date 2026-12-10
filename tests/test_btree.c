@@ -320,14 +320,40 @@ static void test_existing_key_is_replaced(void) {
     remove(TEST_DB);
 }
 
+/* A file is no longer capped at 100 pages (about 400 rows). */
+static void test_file_grows_past_hundred_pages(void) {
+    enum { N = 1000 };
+    static uint32_t keys[N];
+    for (uint32_t i = 0; i < N; i++) keys[i] = i + 1;
+
+    remove(TEST_DB);
+    Table *table = db_open(TEST_DB);
+    int failed = 0;
+    for (uint32_t i = 0; i < N; i++) {
+        if (insert_key(table, keys[i]) != 0) failed++;
+    }
+    CHECK(failed == 0);
+    CHECK(pager_get_num_pages(table->pager->pager) > 100);
+    check_scan(table, keys, N);
+    check_point_lookups(table, keys, N);
+
+    db_close(table);
+    table = db_open(TEST_DB);
+    check_scan(table, keys, N);
+    check_point_lookups(table, keys, N);
+    db_close(table);
+    remove(TEST_DB);
+}
+
 /* When the file runs out of pages the insert fails and nothing is lost. */
 static void test_full_table_rejects_inserts(void) {
-    enum { MAX_KEYS = TABLE_MAX_PAGES * LEAF_NODE_MAX_CELLS };
+    enum { MAX_PAGES = 100, MAX_KEYS = MAX_PAGES * LEAF_NODE_MAX_CELLS };
     static uint32_t stored[MAX_KEYS];
     uint32_t n = 0;
 
     remove(TEST_DB);
     Table *table = db_open(TEST_DB);
+    table->pager->pager->max_pages = MAX_PAGES;
     for (uint32_t key = 1; key <= MAX_KEYS; key++) {
         if (insert_key(table, key) != 0) break;
         stored[n++] = key;
@@ -352,6 +378,7 @@ int main(void) {
     test_descending_hundred();
     test_shuffled_hundred();
     test_existing_key_is_replaced();
+    test_file_grows_past_hundred_pages();
     test_full_table_rejects_inserts();
 
     if (g_failures) {

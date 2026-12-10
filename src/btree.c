@@ -96,12 +96,13 @@ void internal_node_init(void* node) {
 // Pages are handed out from the end of the file. The pager counts pages that
 // only exist in the buffer pool so far, so two allocations never collide.
 static uint32_t table_unused_page_count(Table* table) {
-    return TABLE_MAX_PAGES - table->pager->pager->num_pages;
+    Pager* pager = table->pager->pager;
+    return pager->num_pages < pager->max_pages ? pager->max_pages - pager->num_pages : 0;
 }
 
 static uint32_t table_alloc_page(Table* table) {
     Pager* pager = table->pager->pager;
-    if (pager->num_pages >= TABLE_MAX_PAGES) {
+    if (pager->num_pages >= pager->max_pages) {
         return INVALID_PAGE_NUM;
     }
     return pager->num_pages++;
