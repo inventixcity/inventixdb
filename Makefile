@@ -90,12 +90,17 @@ TARGET_CLI = inventixdb
 TARGET_SERVER = inventix-server
 TARGET_CLIENT = inventix-client
 TARGET_TEST_BTREE = test_btree
+# The same tests against a B+ tree whose internal nodes hold only 3 keys, so
+# splits reach several levels with a few dozen rows.
+TARGET_TEST_BTREE_NARROW = test_btree_narrow
+NARROW_FANOUT = -DINTERNAL_NODE_MAX_CELLS=3
+OBJ_TEST_BTREE_NARROW = tests/test_btree_narrow.o tests/btree_narrow.o
 
 # ============================================================================
 # BUILD TARGETS
 # ============================================================================
 
-all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE)
+all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW)
 
 $(TARGET_CLI): $(OBJ_COMMON) $(OBJ_CLI) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -109,6 +114,15 @@ $(TARGET_CLIENT): $(OBJ_CLIENT) $(OBJ_NETWORK) src/logger.o src/config.o $(OBJ_S
 $(TARGET_TEST_BTREE): $(OBJ_TEST_BTREE) src/btree.o src/buffer_pool.o src/pager.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+$(TARGET_TEST_BTREE_NARROW): $(OBJ_TEST_BTREE_NARROW) src/buffer_pool.o src/pager.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+tests/test_btree_narrow.o: tests/test_btree.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NARROW_FANOUT) -c -o $@ $<
+
+tests/btree_narrow.o: src/btree.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NARROW_FANOUT) -c -o $@ $<
+
 ifeq ($(OS),Windows_NT)
     RM = del /q /f
     RMOBJ = if exist src\*.o del /q /f src\*.o
@@ -118,7 +132,7 @@ else
     RM = rm -f
     RMOBJ = rm -f src/*.o
     RMTESTOBJ = rm -f tests/*.o
-    RMEXE = rm -f *.exe $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) test_btree.db
+    RMEXE = rm -f *.exe $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) test_btree.db
 endif
 
 .PHONY: all clean test test-cluster
@@ -138,9 +152,10 @@ else
 endif
 RUN_PREFIX = ./
 
-test: $(TARGET_TEST_BTREE)
+test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW)
 	@echo "--- Testing B+ Tree Storage Engine ---"
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE)$(EXE_EXT)
+	$(RUN_PREFIX)$(TARGET_TEST_BTREE_NARROW)$(EXE_EXT)
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)

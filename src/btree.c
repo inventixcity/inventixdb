@@ -313,14 +313,25 @@ static void update_internal_node_key(void* node, uint32_t old_key, uint32_t new_
     }
 }
 
+static void internal_node_split_and_insert(Table* table, uint32_t page_num, uint32_t child_page_num);
+
 // Adds `child_page_num` to the internal node `parent_page_num`, keeping
-// children ordered by key. The caller guarantees the parent has room.
+// children ordered by key. A full parent is split first, which can carry up
+// to the root. The caller has checked that enough pages are free.
 static void internal_node_insert(Table* table, uint32_t parent_page_num, uint32_t child_page_num) {
+    void* parent = buffer_pool_get_page(table->pager, parent_page_num);
+    uint32_t original_num_keys = *internal_node_num_keys(parent);
+    buffer_pool_unpin(table->pager, parent_page_num);
+
+    if (original_num_keys >= INTERNAL_NODE_MAX_CELLS) {
+        internal_node_split_and_insert(table, parent_page_num, child_page_num);
+        return;
+    }
+
     uint32_t child_max_key = get_node_max_key(table, child_page_num);
 
-    void* parent = buffer_pool_get_page(table->pager, parent_page_num);
+    parent = buffer_pool_get_page(table->pager, parent_page_num);
     uint32_t index = internal_node_find_child(parent, child_max_key);
-    uint32_t original_num_keys = *internal_node_num_keys(parent);
     uint32_t right_child_page_num = *internal_node_right_child(parent);
     buffer_pool_unpin(table->pager, parent_page_num);
 
@@ -347,26 +358,127 @@ static void internal_node_insert(Table* table, uint32_t parent_page_num, uint32_
     set_parent(table, child_page_num, parent_page_num);
 }
 
-// Checks that splitting the leaf at `page_num` can complete: a page for the
-// new leaf, one more if the root splits, and a free cell in the parent.
-static int leaf_split_has_room(Table* table, uint32_t page_num) {
+// Writes `count` children (with their max keys) into an internal node,
+// keeping its type, root flag and parent. The last child becomes the right
+// child and its key is implied by the node's parent.
+static void internal_node_fill(void* node, const uint32_t* pages, const uint32_t* keys,
+                               uint32_t count) {
+    *internal_node_num_keys(node) = count - 1;
+    for (uint32_t i = 0; i + 1 < count; i++) {
+        *internal_node_child(node, i) = pages[i];
+        *internal_node_key(node, i) = keys[i];
+    }
+    *internal_node_right_child(node) = pages[count - 1];
+}
+
+// Splits the full internal node at `page_num` while adding `child_page_num`
+// to it. The lower half of the children stays, the upper half moves to a new
+// node to its right, and that node is added to the parent in turn. When the
+// root splits, the tree grows a level.
+static void internal_node_split_and_insert(Table* table, uint32_t page_num, uint32_t child_page_num) {
+    uint32_t child_max_key = get_node_max_key(table, child_page_num);
+
     void* node = buffer_pool_get_page(table->pager, page_num);
-    int root = is_node_root(node);
+    uint32_t num_keys = *internal_node_num_keys(node);
+    uint32_t right_child_page_num = *internal_node_right_child(node);
     uint32_t parent_page_num = *node_parent(node);
+    int was_root = is_node_root(node);
+
+    // Every child of the node plus the new one, in key order.
+    uint32_t total = num_keys + 2;
+    uint32_t* pages = malloc(total * sizeof(uint32_t));
+    uint32_t* keys = malloc(total * sizeof(uint32_t));
+    if (!pages || !keys) {
+        fprintf(stderr, "btree: out of memory splitting node %u\n", page_num);
+        abort();
+    }
+    for (uint32_t i = 0; i < num_keys; i++) {
+        pages[i] = *internal_node_child(node, i);
+        keys[i] = *internal_node_key(node, i);
+    }
     buffer_pool_unpin(table->pager, page_num);
 
-    if (table_unused_page_count(table) < (root ? 2u : 1u)) {
-        return 0;
+    pages[num_keys] = right_child_page_num;
+    keys[num_keys] = get_node_max_key(table, right_child_page_num);
+
+    uint32_t position = num_keys + 1;
+    while (position > 0 && keys[position - 1] > child_max_key) {
+        pages[position] = pages[position - 1];
+        keys[position] = keys[position - 1];
+        position--;
     }
-    if (!root) {
+    pages[position] = child_page_num;
+    keys[position] = child_max_key;
+
+    // The parent's key for this node is the largest key under it, which
+    // already counts the new child: when a leaf splits, its upper half moves
+    // into the new child before the parent hears about it.
+    uint32_t old_max_key = keys[total - 1];
+
+    uint32_t left_count = total / 2;
+    uint32_t right_count = total - left_count;
+    uint32_t new_page_num = table_alloc_page(table);
+
+    node = buffer_pool_get_page(table->pager, page_num);
+    internal_node_fill(node, pages, keys, left_count);
+    buffer_pool_mark_dirty(table->pager, page_num);
+    buffer_pool_unpin(table->pager, page_num);
+
+    void* new_node = buffer_pool_get_page(table->pager, new_page_num);
+    internal_node_init(new_node);
+    *node_parent(new_node) = parent_page_num;
+    internal_node_fill(new_node, pages + left_count, keys + left_count, right_count);
+    buffer_pool_mark_dirty(table->pager, new_page_num);
+    buffer_pool_unpin(table->pager, new_page_num);
+
+    if (position < left_count) {
+        set_parent(table, child_page_num, page_num);
+    }
+    for (uint32_t i = left_count; i < total; i++) {
+        set_parent(table, pages[i], new_page_num);
+    }
+
+    uint32_t new_left_max_key = keys[left_count - 1];
+    free(pages);
+    free(keys);
+
+    if (was_root) {
+        create_new_root(table, new_page_num);
+        return;
+    }
+
+    void* parent = buffer_pool_get_page(table->pager, parent_page_num);
+    update_internal_node_key(parent, old_max_key, new_left_max_key);
+    buffer_pool_mark_dirty(table->pager, parent_page_num);
+    buffer_pool_unpin(table->pager, parent_page_num);
+
+    internal_node_insert(table, parent_page_num, new_page_num);
+}
+
+// Pages that inserting into the full leaf at `page_num` will allocate: a new
+// sibling at the leaf and at every full ancestor above it, plus one more if
+// the split reaches the root, whose contents move off page 0.
+static uint32_t split_pages_needed(Table* table, uint32_t page_num) {
+    uint32_t needed = 0;
+    for (;;) {
+        void* node = buffer_pool_get_page(table->pager, page_num);
+        int root = is_node_root(node);
+        uint32_t parent_page_num = *node_parent(node);
+        buffer_pool_unpin(table->pager, page_num);
+
+        needed++;
+        if (root) {
+            return needed + 1;
+        }
+
         void* parent = buffer_pool_get_page(table->pager, parent_page_num);
         uint32_t num_keys = *internal_node_num_keys(parent);
         buffer_pool_unpin(table->pager, parent_page_num);
-        if (num_keys >= INTERNAL_NODE_MAX_CELLS) {
-            return 0;
+        if (num_keys < INTERNAL_NODE_MAX_CELLS) {
+            return needed;
         }
+        page_num = parent_page_num;
     }
-    return 1;
 }
 
 // Splits the full leaf under the cursor: the lower half (with the new cell
@@ -376,7 +488,7 @@ static int leaf_node_split_and_insert(Cursor* cursor, uint32_t key, Row* value) 
     Table* table = cursor->table;
     uint32_t old_page_num = cursor->page_num;
 
-    if (!leaf_split_has_room(table, old_page_num)) {
+    if (table_unused_page_count(table) < split_pages_needed(table, old_page_num)) {
         fprintf(stderr, "btree: no room to split leaf %u, key %u not inserted\n",
                 old_page_num, key);
         return -1;

@@ -77,6 +77,101 @@ static uint32_t check_scan(Table *table, const uint32_t *keys, uint32_t n) {
     return seen;
 }
 
+/*
+ * Walks the subtree at `page_num` and checks its structure: every child
+ * points back at its parent, each internal key equals the largest key under
+ * its child, keys rise strictly from left to right within (lower, upper],
+ * and all leaves sit at the same depth. Returns the number of rows.
+ */
+struct tree_walk {
+    int ok;
+    int leaf_depth;
+    uint32_t leaves;
+    uint32_t internal_nodes;
+};
+
+static void walk_fail(struct tree_walk *walk, const char *what, uint32_t page_num) {
+    if (walk->ok) fprintf(stderr, "tree: %s at page %u\n", what, (unsigned)page_num);
+    walk->ok = 0;
+}
+
+static uint32_t walk_subtree(Table *table, uint32_t page_num, uint32_t parent, int depth,
+                             int has_lower, uint32_t lower, int has_upper, uint32_t upper,
+                             uint32_t *max_key, struct tree_walk *walk) {
+    void *node = buffer_pool_get_page(table->pager, page_num);
+    if (!node) {
+        walk_fail(walk, "unreadable page", page_num);
+        return 0;
+    }
+    if (depth > 0 && (is_node_root(node) || *node_parent(node) != parent)) {
+        walk_fail(walk, "wrong parent or root flag", page_num);
+    }
+
+    if (get_node_type(node) == NODE_LEAF) {
+        uint32_t n = *leaf_node_num_cells(node);
+        if (walk->leaf_depth < 0) walk->leaf_depth = depth;
+        if (walk->leaf_depth != depth) walk_fail(walk, "leaf at uneven depth", page_num);
+        if (n == 0 && depth > 0) walk_fail(walk, "empty leaf", page_num);
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t key = *leaf_node_key(node, i);
+            if ((i > 0 && key <= *leaf_node_key(node, i - 1)) ||
+                (has_lower && key <= lower) || (has_upper && key > upper)) {
+                walk_fail(walk, "leaf key out of order", page_num);
+            }
+        }
+        *max_key = n ? *leaf_node_key(node, n - 1) : 0;
+        walk->leaves++;
+        buffer_pool_unpin(table->pager, page_num);
+        return n;
+    }
+
+    uint32_t num_keys = *internal_node_num_keys(node);
+    if (num_keys == 0 || num_keys > INTERNAL_NODE_MAX_CELLS) {
+        walk_fail(walk, "bad internal key count", page_num);
+    }
+    uint32_t *children = malloc((num_keys + 1) * sizeof(uint32_t));
+    uint32_t *keys = malloc((num_keys + 1) * sizeof(uint32_t));
+    for (uint32_t i = 0; i <= num_keys; i++) {
+        children[i] = *internal_node_child(node, i);
+        keys[i] = i < num_keys ? *internal_node_key(node, i) : 0;
+    }
+    buffer_pool_unpin(table->pager, page_num);
+    walk->internal_nodes++;
+
+    uint32_t rows = 0;
+    for (uint32_t i = 0; i <= num_keys; i++) {
+        int child_has_lower = i > 0 ? 1 : has_lower;
+        uint32_t child_lower = i > 0 ? keys[i - 1] : lower;
+        int child_has_upper = i < num_keys ? 1 : has_upper;
+        uint32_t child_upper = i < num_keys ? keys[i] : upper;
+        uint32_t child_max = 0;
+        rows += walk_subtree(table, children[i], page_num, depth + 1,
+                             child_has_lower, child_lower, child_has_upper, child_upper,
+                             &child_max, walk);
+        if (i < num_keys && child_max != keys[i]) {
+            walk_fail(walk, "internal key is not its child's largest key", page_num);
+        }
+        if (i == num_keys) *max_key = child_max;
+    }
+    free(children);
+    free(keys);
+    return rows;
+}
+
+/* Checks the whole tree's structure and that it holds `rows` rows; returns its height. */
+static int check_tree(Table *table, uint32_t rows) {
+    struct tree_walk walk = { 1, -1, 0, 0 };
+    uint32_t max_key = 0;
+    void *root = buffer_pool_get_page(table->pager, table->root_page_num);
+    CHECK(is_node_root(root));
+    buffer_pool_unpin(table->pager, table->root_page_num);
+
+    uint32_t seen = walk_subtree(table, table->root_page_num, 0, 0, 0, 0, 0, 0, &max_key, &walk);
+    CHECK(walk.ok);
+    CHECK(seen == rows);
+    return walk.leaf_depth + 1;
+}
+
 /* Checks that table_find lands exactly on every key in keys[0..n). */
 static void check_point_lookups(Table *table, const uint32_t *keys, uint32_t n) {
     uint32_t misses = 0;
@@ -345,6 +440,83 @@ static void test_file_grows_past_hundred_pages(void) {
     remove(TEST_DB);
 }
 
+/*
+ * 50,000 shuffled keys: with 7 rows per leaf and 510 children per internal
+ * node, the root has to split at least once, so the tree reaches three levels.
+ */
+static void test_fifty_thousand_shuffled(void) {
+    enum { N = 50000 };
+    static uint32_t sorted[N], keys[N];
+    for (uint32_t i = 0; i < N; i++) {
+        sorted[i] = i * 3 + 1;
+        keys[i] = sorted[i];
+    }
+    shuffle(keys, N, 2026);
+
+    remove(TEST_DB);
+    Table *table = db_open(TEST_DB);
+    uint32_t failed = 0;
+    for (uint32_t i = 0; i < N; i++) {
+        if (insert_key(table, keys[i]) != 0) failed++;
+        if (i == N / 2) check_tree(table, i + 1);
+    }
+    CHECK(failed == 0);
+    int height = check_tree(table, N);
+    CHECK(height >= 3);
+    check_point_lookups(table, sorted, N);
+    check_scan(table, sorted, N);
+
+    /* Keys that were never inserted land on the next larger key. */
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i + 1 < N; i += 97) {
+        Cursor *cursor = table_find(table, sorted[i] + 1);
+        uint32_t key = 0;
+        cursor_read(cursor, &key, NULL);
+        if (key != sorted[i + 1]) wrong++;
+        free(cursor);
+    }
+    CHECK(wrong == 0);
+
+    db_close(table);
+    table = db_open(TEST_DB);
+    CHECK(check_tree(table, N) == height);
+    check_point_lookups(table, sorted, N);
+    check_scan(table, sorted, N);
+
+    db_close(table);
+    remove(TEST_DB);
+}
+
+/* A full parent splits instead of rejecting the row, at every level. */
+static void test_internal_nodes_split(void) {
+    /* Enough ascending rows to fill the root's children several times over. */
+    const uint32_t n = (INTERNAL_NODE_MAX_CELLS + 1) * LEAF_NODE_LEFT_SPLIT_COUNT * 3;
+    uint32_t *sorted = malloc(n * sizeof(uint32_t));
+    uint32_t *keys = malloc(n * sizeof(uint32_t));
+    for (enum key_order order = ASCENDING; order <= SHUFFLED; order++) {
+        for (uint32_t i = 0; i < n; i++) {
+            sorted[i] = i + 1;
+            keys[i] = order == DESCENDING ? n - i : i + 1;
+        }
+        if (order == SHUFFLED) shuffle(keys, n, 99);
+
+        remove(TEST_DB);
+        Table *table = db_open(TEST_DB);
+        uint32_t failed = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (insert_key(table, keys[i]) != 0) failed++;
+        }
+        CHECK(failed == 0);
+        CHECK(check_tree(table, n) >= 3);
+        check_point_lookups(table, sorted, n);
+        check_scan(table, sorted, n);
+        db_close(table);
+    }
+    remove(TEST_DB);
+    free(sorted);
+    free(keys);
+}
+
 /* When the file runs out of pages the insert fails and nothing is lost. */
 static void test_full_table_rejects_inserts(void) {
     enum { MAX_PAGES = 100, MAX_KEYS = MAX_PAGES * LEAF_NODE_MAX_CELLS };
@@ -361,6 +533,7 @@ static void test_full_table_rejects_inserts(void) {
     CHECK(n > 100);
     CHECK(n < MAX_KEYS);
     CHECK(insert_key(table, n + 1) != 0);
+    check_tree(table, n);
     check_scan(table, stored, n);
     check_point_lookups(table, stored, n);
 
@@ -379,6 +552,8 @@ int main(void) {
     test_shuffled_hundred();
     test_existing_key_is_replaced();
     test_file_grows_past_hundred_pages();
+    test_internal_nodes_split();
+    test_fifty_thousand_shuffled();
     test_full_table_rejects_inserts();
 
     if (g_failures) {

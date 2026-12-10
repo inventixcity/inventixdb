@@ -79,7 +79,12 @@ typedef struct {
 #define INTERNAL_NODE_KEY_SIZE           sizeof(uint32_t)
 #define INTERNAL_NODE_CHILD_SIZE         sizeof(uint32_t)
 #define INTERNAL_NODE_CELL_SIZE          (INTERNAL_NODE_CHILD_SIZE + INTERNAL_NODE_KEY_SIZE)
+// Tests build a second copy with a tiny fanout so that deep trees appear
+// after a few dozen rows. Files written with a different fanout are not
+// compatible.
+#ifndef INTERNAL_NODE_MAX_CELLS
 #define INTERNAL_NODE_MAX_CELLS          ((PAGE_SIZE - INTERNAL_NODE_HEADER_SIZE) / INTERNAL_NODE_CELL_SIZE)
+#endif
 
 // Each internal cell holds a child page and the largest key in that child's
 // subtree. The right child (in the header) holds every key above the last cell.
