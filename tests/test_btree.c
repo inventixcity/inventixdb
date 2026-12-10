@@ -517,6 +517,105 @@ static void test_internal_nodes_split(void) {
     free(keys);
 }
 
+/* Prints the tree to a scratch file and returns the text (caller frees). */
+static char *tree_text(Table *table) {
+    const char *path = "test_btree_tree.out";
+    FILE *out = fopen(path, "w+b");
+    CHECK(out != NULL);
+    if (!out) return NULL;
+    btree_print_tree(table, out);
+    long size = ftell(out);
+    rewind(out);
+    char *text = calloc((size_t)size + 1, 1);
+    size_t got = fread(text, 1, (size_t)size, out);
+    fclose(out);
+    remove(path);
+    CHECK(got == (size_t)size);
+    return text;
+}
+
+static uint32_t count_lines_starting(const char *text, const char *what) {
+    uint32_t count = 0;
+    size_t len = strlen(what);
+    for (const char *line = text; line && *line; ) {
+        while (*line == ' ') line++;
+        if (strncmp(line, what, len) == 0) count++;
+        line = strchr(line, '\n');
+        if (line) line++;
+    }
+    return count;
+}
+
+static void test_print_small_tree(void) {
+    static const char expected[] =
+        "- internal (size 1)\n"
+        "  - leaf (size 4)\n"
+        "    - 1\n"
+        "    - 2\n"
+        "    - 3\n"
+        "    - 4\n"
+        "  - key 4\n"
+        "  - leaf (size 4)\n"
+        "    - 5\n"
+        "    - 6\n"
+        "    - 7\n"
+        "    - 8\n";
+
+    remove(TEST_DB);
+    Table *table = db_open(TEST_DB);
+    char *text = tree_text(table);
+    CHECK(text && strcmp(text, "- leaf (size 0)\n") == 0);
+    free(text);
+
+    for (uint32_t key = 8; key >= 1; key--) {
+        insert_key(table, key);
+    }
+    text = tree_text(table);
+    CHECK(text && strcmp(text, expected) == 0);
+    if (text && strcmp(text, expected) != 0) fprintf(stderr, "tree was:\n%s", text);
+    free(text);
+
+    db_close(table);
+    remove(TEST_DB);
+}
+
+/* The printout of a deeper tree lists every node and row exactly once. */
+static void test_print_deep_tree(void) {
+    const uint32_t n = (INTERNAL_NODE_MAX_CELLS + 1) * LEAF_NODE_LEFT_SPLIT_COUNT * 3;
+    uint32_t *keys = malloc(n * sizeof(uint32_t));
+    for (uint32_t i = 0; i < n; i++) keys[i] = i + 1;
+    shuffle(keys, n, 7);
+
+    remove(TEST_DB);
+    Table *table = db_open(TEST_DB);
+    for (uint32_t i = 0; i < n; i++) insert_key(table, keys[i]);
+
+    struct tree_walk walk = { 1, -1, 0, 0 };
+    uint32_t max_key = 0;
+    walk_subtree(table, table->root_page_num, 0, 0, 0, 0, 0, 0, &max_key, &walk);
+    CHECK(walk.leaf_depth >= 2);
+
+    char *text = tree_text(table);
+    CHECK(text != NULL);
+    if (text) {
+        uint32_t nodes = walk.leaves + walk.internal_nodes;
+        CHECK(count_lines_starting(text, "- leaf") == walk.leaves);
+        CHECK(count_lines_starting(text, "- internal") == walk.internal_nodes);
+        /* Every non-root node has a separator key except the last child. */
+        CHECK(count_lines_starting(text, "- key") == nodes - 1 - walk.internal_nodes);
+        CHECK(count_lines_starting(text, "- ") == nodes + n + (nodes - 1 - walk.internal_nodes));
+        /* Leaves are indented by their depth. */
+        char leaf_line[64] = "\n";
+        for (int d = 0; d < walk.leaf_depth; d++) strcat(leaf_line, "  ");
+        strcat(leaf_line, "- leaf");
+        CHECK(strstr(text, leaf_line) != NULL);
+    }
+    free(text);
+    free(keys);
+    db_close(table);
+    remove(TEST_DB);
+}
+
 /* When the file runs out of pages the insert fails and nothing is lost. */
 static void test_full_table_rejects_inserts(void) {
     enum { MAX_PAGES = 100, MAX_KEYS = MAX_PAGES * LEAF_NODE_MAX_CELLS };
@@ -554,6 +653,8 @@ int main(void) {
     test_file_grows_past_hundred_pages();
     test_internal_nodes_split();
     test_fifty_thousand_shuffled();
+    test_print_small_tree();
+    test_print_deep_tree();
     test_full_table_rejects_inserts();
 
     if (g_failures) {

@@ -591,3 +591,53 @@ void print_leaf_node(void* node) {
         printf("  - %u : [Row Data]\n", key);
     }
 }
+
+static void print_indent(FILE* out, uint32_t level) {
+    for (uint32_t i = 0; i < level; i++) {
+        fputs("  ", out);
+    }
+}
+
+static void print_subtree(Table* table, uint32_t page_num, uint32_t level, FILE* out) {
+    void* node = buffer_pool_get_page(table->pager, page_num);
+    if (!node) {
+        print_indent(out, level);
+        fprintf(out, "- page %u unreadable\n", page_num);
+        return;
+    }
+
+    if (get_node_type(node) == NODE_LEAF) {
+        uint32_t num_cells = *leaf_node_num_cells(node);
+        print_indent(out, level);
+        fprintf(out, "- leaf (size %u)\n", num_cells);
+        for (uint32_t i = 0; i < num_cells; i++) {
+            print_indent(out, level + 1);
+            fprintf(out, "- %u\n", (unsigned)*leaf_node_key(node, i));
+        }
+        buffer_pool_unpin(table->pager, page_num);
+        return;
+    }
+
+    uint32_t num_keys = *internal_node_num_keys(node);
+    print_indent(out, level);
+    fprintf(out, "- internal (size %u)\n", num_keys);
+    buffer_pool_unpin(table->pager, page_num);
+
+    // Re-read the node for each child so only one page per level stays pinned.
+    for (uint32_t i = 0; i <= num_keys; i++) {
+        node = buffer_pool_get_page(table->pager, page_num);
+        uint32_t child = *internal_node_child(node, i);
+        uint32_t key = i < num_keys ? *internal_node_key(node, i) : 0;
+        buffer_pool_unpin(table->pager, page_num);
+
+        print_subtree(table, child, level + 1, out);
+        if (i < num_keys) {
+            print_indent(out, level + 1);
+            fprintf(out, "- key %u\n", (unsigned)key);
+        }
+    }
+}
+
+void btree_print_tree(Table* table, FILE* out) {
+    print_subtree(table, table->root_page_num, 0, out);
+}

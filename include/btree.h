@@ -2,6 +2,7 @@
 #define BTREE_H
 
 #include <stdint.h>
+#include <stdio.h>
 #include "buffer_pool.h"
 
 // Node fields sit at unaligned offsets (the leaf header is 10 bytes and each
@@ -110,6 +111,9 @@ void cursor_read(Cursor* cursor, uint32_t* key, Row* value);
 // Moves to the next key in order, following next-leaf links.
 void cursor_advance(Cursor* cursor);
 void print_leaf_node(void* node);
+// Prints every node from the root down, one line per node, key and
+// separator, indented by depth. For debugging; the REPL's .btree uses it.
+void btree_print_tree(Table* table, FILE* out);
 
 // Node Accessors (Exposed for testing)
 node_u32* leaf_node_num_cells(void* node);

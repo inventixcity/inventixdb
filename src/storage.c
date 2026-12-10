@@ -543,6 +543,16 @@ KVStore* kv_create() {
     return store;
 }
 
+void kv_print_btree(KVStore *store, FILE *out) {
+    pthread_mutex_lock(&store->lock);
+    if (store->btree_table) {
+        btree_print_tree(store->btree_table, out);
+    } else {
+        fprintf(out, "B+ tree is not open\n");
+    }
+    pthread_mutex_unlock(&store->lock);
+}
+
 void kv_destroy(KVStore *store) {
     if (store->log_fp) fclose(store->log_fp);
     
