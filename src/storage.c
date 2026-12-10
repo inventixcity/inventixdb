@@ -297,7 +297,9 @@ void kv_put(KVStore *store, const char *key, void *data, size_t size, ValueType 
                 
                 // New Engine Insert
                 Cursor* cursor = table_find(store->btree_table, id);
-                leaf_node_insert(cursor, id, &btree_row);
+                if (leaf_node_insert(cursor, id, &btree_row) != 0) {
+                    LOG_STORAGE(LOG_LEVEL_ERROR, "B+ tree is full, row %s was not stored in the tree", key);
+                }
                 free(cursor);
             }
         }
@@ -539,6 +541,16 @@ KVStore* kv_create() {
     }
 
     return store;
+}
+
+void kv_print_btree(KVStore *store, FILE *out) {
+    pthread_mutex_lock(&store->lock);
+    if (store->btree_table) {
+        btree_print_tree(store->btree_table, out);
+    } else {
+        fprintf(out, "B+ tree is not open\n");
+    }
+    pthread_mutex_unlock(&store->lock);
 }
 
 void kv_destroy(KVStore *store) {

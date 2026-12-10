@@ -66,6 +66,7 @@ void print_help() {
     printf("   SHOW TABLES; / DEKHO TABLES;             - List Tables\n");
     printf("   SHOW DATABASES; / DEKHO DATABASES;       - List Databases\n");
     printf("   CHECKPOINT;                              - Force Save\n");
+    printf("   .btree                                   - Print the B+ tree shape\n");
     printf("   madad / help                             - Show this menu\n");
     printf("   bahar / exit / quit / niklo              - Quit CLI\n");
     printf(ANSI_MAGENTA "===============================" ANSI_RESET "\n\n");
@@ -216,6 +217,11 @@ int main() {
         
         if (strcmp(buffer, "help") == 0 || strcmp(buffer, "madad") == 0) {
             print_help();
+            continue;
+        }
+
+        if (strcmp(buffer, ".btree") == 0) {
+            kv_print_btree(store, stdout);
             continue;
         }
 
