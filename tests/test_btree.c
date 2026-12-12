@@ -3,7 +3,8 @@
  *
  * Exercises the leaf node layout, ordered insertion through table_find and
  * leaf_node_insert, leaf splits under an internal root, ordered cursor scans
- * across leaves, and persistence across a reopen.
+ * across leaves, point lookups, several trees in one file, and persistence
+ * across a reopen.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -617,6 +618,86 @@ static void test_print_deep_tree(void) {
 }
 
 /* When the file runs out of pages the insert fails and nothing is lost. */
+/* Keys 1..n, each checked with btree_get; returns how many were missing or wrong. */
+static uint32_t count_get_misses(Table *table, uint32_t n) {
+    uint32_t misses = 0;
+    for (uint32_t key = 1; key <= n; key++) {
+        Row row;
+        char expected[32];
+        snprintf(expected, sizeof(expected), "row-%u", (unsigned)key);
+        if (!btree_get(table, key, &row) || strcmp((const char *)row.data, expected) != 0) {
+            misses++;
+        }
+    }
+    return misses;
+}
+
+static void test_get_finds_only_stored_keys(void) {
+    enum { N = 300 };
+    remove(TEST_DB);
+    Table *table = db_open(TEST_DB);
+    for (uint32_t key = 2; key <= 2 * N; key += 2) {
+        CHECK(insert_key(table, key) == 0);
+    }
+    uint32_t hits = 0, odd_hits = 0;
+    for (uint32_t key = 1; key <= 2 * N + 1; key++) {
+        int found = btree_get(table, key, NULL);
+        if (key % 2 == 0) hits += found; else odd_hits += found;
+    }
+    CHECK(hits == N);
+    CHECK(odd_hits == 0);
+    db_close(table);
+    remove(TEST_DB);
+}
+
+/*
+ * Two trees share one file: the one db_open returns (root on page 0) and a
+ * second with a root from btree_alloc_root. Inserts alternate between them
+ * so their pages interleave, and each must keep only its own rows through
+ * splits and a reopen.
+ */
+static void test_two_trees_share_a_file(void) {
+    enum { N = 400, M = 150 };
+    static uint32_t keys_a[N], keys_b[M];
+    for (uint32_t i = 0; i < N; i++) keys_a[i] = i + 1;
+    for (uint32_t i = 0; i < M; i++) keys_b[i] = i + 1;
+    shuffle(keys_a, N, 7);
+    shuffle(keys_b, M, 11);
+
+    remove(TEST_DB);
+    Table *file = db_open(TEST_DB);
+    uint32_t second_root = btree_alloc_root(file);
+    CHECK(second_root != 0 && second_root != UINT32_MAX);
+    Table second = { second_root, file->pager };
+
+    for (uint32_t i = 0; i < N; i++) {
+        CHECK(insert_key(file, keys_a[i]) == 0);
+        if (i < M) CHECK(insert_key(&second, keys_b[i]) == 0);
+    }
+    CHECK(root_node_type(file) == NODE_INTERNAL);
+    CHECK(root_node_type(&second) == NODE_INTERNAL);
+
+    for (uint32_t i = 0; i < N; i++) keys_a[i] = i + 1;
+    for (uint32_t i = 0; i < M; i++) keys_b[i] = i + 1;
+    check_tree(file, N);
+    check_tree(&second, M);
+    check_scan(file, keys_a, N);
+    check_scan(&second, keys_b, M);
+    CHECK(count_get_misses(file, N) == 0);
+    CHECK(count_get_misses(&second, M) == 0);
+    CHECK(!btree_get(&second, M + 1, NULL));
+    db_close(file);
+
+    file = db_open(TEST_DB);
+    second.pager = file->pager;
+    check_tree(file, N);
+    check_tree(&second, M);
+    check_scan(file, keys_a, N);
+    check_scan(&second, keys_b, M);
+    db_close(file);
+    remove(TEST_DB);
+}
+
 static void test_full_table_rejects_inserts(void) {
     enum { MAX_PAGES = 100, MAX_KEYS = MAX_PAGES * LEAF_NODE_MAX_CELLS };
     static uint32_t stored[MAX_KEYS];
@@ -656,6 +737,8 @@ int main(void) {
     test_print_small_tree();
     test_print_deep_tree();
     test_full_table_rejects_inserts();
+    test_get_finds_only_stored_keys();
+    test_two_trees_share_a_file();
 
     if (g_failures) {
         fprintf(stderr, "test_btree: %d of %d checks failed\n", g_failures, g_checks);

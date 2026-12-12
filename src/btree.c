@@ -152,6 +152,22 @@ Table* db_open(const char* filename) {
     return table;
 }
 
+uint32_t btree_alloc_root(Table* table) {
+    uint32_t page_num = table_alloc_page(table);
+    if (page_num == INVALID_PAGE_NUM) {
+        return INVALID_PAGE_NUM;
+    }
+    void* node = buffer_pool_get_page(table->pager, page_num);
+    if (!node) {
+        return INVALID_PAGE_NUM;
+    }
+    leaf_node_init(node);
+    set_node_root(node, 1);
+    buffer_pool_mark_dirty(table->pager, page_num);
+    buffer_pool_unpin(table->pager, page_num);
+    return page_num;
+}
+
 void db_close(Table* table) {
     buffer_pool_close(table->pager);
     free(table);
@@ -220,6 +236,24 @@ Cursor* table_find(Table* table, uint32_t key) {
         buffer_pool_unpin(table->pager, page_num);
         page_num = child_page_num;
     }
+}
+
+int btree_get(Table* table, uint32_t key, Row* value) {
+    Cursor* cursor = table_find(table, key);
+    void* node = buffer_pool_get_page(table->pager, cursor->page_num);
+    int found = 0;
+    if (node) {
+        if (cursor->cell_num < *leaf_node_num_cells(node) &&
+            *leaf_node_key(node, cursor->cell_num) == key) {
+            found = 1;
+            if (value) {
+                memcpy(value, leaf_node_value(node, cursor->cell_num), ROW_SIZE);
+            }
+        }
+        buffer_pool_unpin(table->pager, cursor->page_num);
+    }
+    free(cursor);
+    return found;
 }
 
 Cursor* table_start(Table* table) {

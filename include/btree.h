@@ -28,7 +28,7 @@ typedef uint32_t __attribute__((aligned(1))) node_u32;
 #define LEAF_NODE_NUM_CELLS_SIZE   sizeof(uint32_t)
 #define LEAF_NODE_NUM_CELLS_OFFSET (COMMON_NODE_HEADER_SIZE)
 // Page number of the next leaf to the right, for ordered scans. Page 0 is
-// always the root, so 0 doubles as "no next leaf".
+// always a root and no leaf links to a root, so 0 doubles as "no next leaf".
 #define LEAF_NODE_NEXT_LEAF_SIZE   sizeof(uint32_t)
 #define LEAF_NODE_NEXT_LEAF_OFFSET (LEAF_NODE_NUM_CELLS_OFFSET + LEAF_NODE_NUM_CELLS_SIZE)
 #define LEAF_NODE_HEADER_SIZE      (COMMON_NODE_HEADER_SIZE + LEAF_NODE_NUM_CELLS_SIZE + LEAF_NODE_NEXT_LEAF_SIZE)
@@ -94,6 +94,13 @@ typedef struct {
 Table* db_open(const char* filename);
 void db_close(Table* table);
 
+// Allocates an empty root leaf for another tree in the same file and returns
+// its page number, or UINT32_MAX if the file has no free page. A Table with
+// the same pager and this root_page_num then works like the one db_open
+// returns (its root also stays put when it splits); only the db_open Table
+// is passed to db_close.
+uint32_t btree_alloc_root(Table* table);
+
 void leaf_node_init(void* node);
 void internal_node_init(void* node);
 
@@ -104,6 +111,9 @@ int leaf_node_insert(Cursor* cursor, uint32_t key, Row* value);
 
 // Positions a cursor on `key`, or on the slot where it would be inserted.
 Cursor* table_find(Table* table, uint32_t key);
+// Copies the row stored under `key` into `value` (which may be NULL).
+// Returns 1 if the key is present, 0 if not.
+int btree_get(Table* table, uint32_t key, Row* value);
 // Positions a cursor on the smallest key; end_of_table is set if empty.
 Cursor* table_start(Table* table);
 // Copies the key and row under the cursor; either output may be NULL.
