@@ -8,6 +8,8 @@ inventix-server
 inventix-client
 test_btree
 test_btree_narrow
+test_storage
+test_storage.tmp/
 test_runner
 test_memory
 test_network

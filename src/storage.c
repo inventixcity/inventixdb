@@ -24,9 +24,11 @@ static int get_checkpoint_threshold() {
     return g_config.config_loaded ? (CFG_STORAGE.checkpoint_threshold_kb * 1024) : (2 * 1024 * 1024);
 }
 
+// Open-addressing hash table with linear probing. Values live on the heap so
+// the Value pointers kv_get hands out stay valid when the table grows.
 typedef struct {
     char *key;
-    Value val;
+    Value *val;
     int occupied; // 0 or 1
 } KVEntry;
 
@@ -253,29 +255,121 @@ void kv_append_log(KVStore *store, int op_type, const char *key, void *data, siz
     }
 }
 
-// Internal put without logging or locking
-void kv_put_internal(KVStore *store, const char *key, void *data, size_t size, ValueType type) {
-    unsigned long h = hash(key);
-    int idx = h % store->capacity;
-    int start_idx = idx;
+static int kv_home_slot(KVStore *store, const char *key) {
+    return (int)(hash(key) % (unsigned long)store->capacity);
+}
 
-    while (store->entries[idx].occupied) {
+// Slot holding `key`, or -1. Caller holds the lock.
+static int kv_find_slot(KVStore *store, const char *key) {
+    int idx = kv_home_slot(store, key);
+    for (int probes = 0; probes < store->capacity && store->entries[idx].occupied; probes++) {
         if (strcmp(store->entries[idx].key, key) == 0) {
-            free(store->entries[idx].val.data);
-            if (store->entries[idx].key) free(store->entries[idx].key);
-            break; 
+            return idx;
         }
         idx = (idx + 1) % store->capacity;
-        if (idx == start_idx) return; // Full
+    }
+    return -1;
+}
+
+// Places an entry into a table known to have a free slot and not to hold its key.
+static void kv_place_entry(KVStore *store, char *key, Value *val) {
+    int idx = kv_home_slot(store, key);
+    while (store->entries[idx].occupied) {
+        idx = (idx + 1) % store->capacity;
+    }
+    store->entries[idx].key = key;
+    store->entries[idx].val = val;
+    store->entries[idx].occupied = 1;
+}
+
+// Doubles the table once it is three quarters full, so probe chains stay
+// short and there is always a free slot. Returns -1 if memory runs out.
+static int kv_reserve_one(KVStore *store) {
+    if ((long)(store->count + 1) * 4 <= (long)store->capacity * 3) {
+        return 0;
+    }
+    int old_capacity = store->capacity;
+    KVEntry *old_entries = store->entries;
+    KVEntry *entries = calloc((size_t)old_capacity * 2, sizeof(KVEntry));
+    if (!entries) {
+        return (store->count < old_capacity) ? 0 : -1;
+    }
+    store->entries = entries;
+    store->capacity = old_capacity * 2;
+    for (int i = 0; i < old_capacity; i++) {
+        if (old_entries[i].occupied) {
+            kv_place_entry(store, old_entries[i].key, old_entries[i].val);
+        }
+    }
+    free(old_entries);
+    return 0;
+}
+
+// Internal put without logging or locking. An existing key keeps its Value
+// struct and only swaps the data.
+void kv_put_internal(KVStore *store, const char *key, void *data, size_t size, ValueType type) {
+    void *copy = malloc(size ? size : 1);
+    if (!copy) {
+        LOG_STORAGE(LOG_LEVEL_ERROR, "Out of memory storing %s", key);
+        return;
+    }
+    memcpy(copy, data, size);
+
+    int idx = kv_find_slot(store, key);
+    if (idx >= 0) {
+        Value *val = store->entries[idx].val;
+        free(val->data);
+        val->data = copy;
+        val->size = size;
+        val->type = type;
+        return;
     }
 
-    store->entries[idx].key = strdup(key);
-    store->entries[idx].val.data = malloc(size);
-    memcpy(store->entries[idx].val.data, data, size);
-    store->entries[idx].val.size = size;
-    store->entries[idx].val.type = type;
-    store->entries[idx].occupied = 1;
-    store->count++; 
+    Value *val = malloc(sizeof(Value));
+    char *key_copy = strdup(key);
+    if (!val || !key_copy || kv_reserve_one(store) != 0) {
+        LOG_STORAGE(LOG_LEVEL_ERROR, "Out of memory storing %s", key);
+        free(val);
+        free(key_copy);
+        free(copy);
+        return;
+    }
+    val->data = copy;
+    val->size = size;
+    val->type = type;
+    kv_place_entry(store, key_copy, val);
+    store->count++;
+}
+
+// Removes `key` without logging or locking. Later entries of the same probe
+// chain shift back into the gap, so lookups never stop early at it.
+// Returns 1 if the key was present.
+static int kv_delete_internal(KVStore *store, const char *key) {
+    int hole = kv_find_slot(store, key);
+    if (hole < 0) {
+        return 0;
+    }
+    free(store->entries[hole].key);
+    free(store->entries[hole].val->data);
+    free(store->entries[hole].val);
+    store->entries[hole].occupied = 0;
+    store->count--;
+
+    int idx = (hole + 1) % store->capacity;
+    while (store->entries[idx].occupied) {
+        int home = kv_home_slot(store, store->entries[idx].key);
+        // The entry may move into the hole unless its home slot lies
+        // cyclically in (hole, idx].
+        int stays = (hole <= idx) ? (home > hole && home <= idx)
+                                  : (home > hole || home <= idx);
+        if (!stays) {
+            store->entries[hole] = store->entries[idx];
+            store->entries[idx].occupied = 0;
+            hole = idx;
+        }
+        idx = (idx + 1) % store->capacity;
+    }
+    return 1;
 }
 
 void kv_put(KVStore *store, const char *key, void *data, size_t size, ValueType type) {
@@ -329,43 +423,16 @@ Value* kv_get(KVStore *store, const char *key) {
     }
 
     pthread_mutex_lock(&store->lock);
-    unsigned long h = hash(key);
-    int idx = h % store->capacity;
-    int start_idx = idx;
-
-    while (store->entries[idx].occupied) {
-        if (strcmp(store->entries[idx].key, key) == 0) {
-            pthread_mutex_unlock(&store->lock);
-            return &store->entries[idx].val;
-        }
-        idx = (idx + 1) % store->capacity;
-        if (idx == start_idx) {
-             pthread_mutex_unlock(&store->lock);
-             return NULL;
-        }
-    }
+    int idx = kv_find_slot(store, key);
+    Value *val = (idx >= 0) ? store->entries[idx].val : NULL;
     pthread_mutex_unlock(&store->lock);
-    return NULL;
+    return val;
 }
 
 void kv_delete(KVStore *store, const char *key) {
     pthread_mutex_lock(&store->lock);
-    unsigned long h = hash(key);
-    int idx = h % store->capacity;
-    int start_idx = idx;
-
-    while (store->entries[idx].occupied) {
-        if (strcmp(store->entries[idx].key, key) == 0) {
-            store->entries[idx].occupied = 0;
-            kv_append_log(store, 2, key, NULL, 0, 0); // DELETE
-            pthread_mutex_unlock(&store->lock);
-            return;
-        }
-        idx = (idx + 1) % store->capacity;
-        if (idx == start_idx) {
-             pthread_mutex_unlock(&store->lock);
-             return;
-        }
+    if (kv_delete_internal(store, key)) {
+        kv_append_log(store, 2, key, NULL, 0, 0); // DELETE
     }
     pthread_mutex_unlock(&store->lock);
 }
@@ -375,7 +442,7 @@ void kv_iterate(KVStore *store, KVIteratorCallback callback, void *ctx) {
     pthread_mutex_lock(&store->lock);
     for(int i=0; i<store->capacity; i++) {
         if (store->entries[i].occupied) {
-            callback(store->entries[i].key, &store->entries[i].val, ctx);
+            callback(store->entries[i].key, store->entries[i].val, ctx);
         }
     }
     pthread_mutex_unlock(&store->lock);
@@ -411,11 +478,11 @@ void kv_snapshot_internal(KVStore *store) {
             fwrite(&klen, sizeof(int), 1, snap);
             fwrite(store->entries[i].key, 1, klen, snap);
             
-            size_t size = store->entries[i].val.size;
+            size_t size = store->entries[i].val->size;
             fwrite(&size, sizeof(size_t), 1, snap);
-            ValueType vtype = store->entries[i].val.type;
+            ValueType vtype = store->entries[i].val->type;
             fwrite(&vtype, sizeof(ValueType), 1, snap);
-            fwrite(store->entries[i].val.data, 1, size, snap);
+            fwrite(store->entries[i].val->data, 1, size, snap);
         }
     }
     fflush(snap);
@@ -497,19 +564,7 @@ void kv_recover(KVStore *store) {
                 kv_put_internal(store, key, data, size, vtype);
                 free(data);
             } else if (op == 2) { // DELETE
-                // Need internal delete logic separated or simple loop
-                // We just mark occupied=0 manually for recovery
-                unsigned long h = hash(key);
-                int idx = h % store->capacity;
-                int start_idx = idx;
-                while (store->entries[idx].occupied) {
-                    if (strcmp(store->entries[idx].key, key) == 0) {
-                        store->entries[idx].occupied = 0;
-                        break;
-                    }
-                    idx = (idx + 1) % store->capacity;
-                    if (idx == start_idx) break;
-                }
+                kv_delete_internal(store, key);
             }
             free(key);
         }
@@ -520,6 +575,7 @@ void kv_recover(KVStore *store) {
 KVStore* kv_create() {
     KVStore *store = malloc(sizeof(KVStore));
     store->capacity = get_initial_capacity();
+    if (store->capacity < 16) store->capacity = 16;
     store->count = 0;
     store->entries = calloc(store->capacity, sizeof(KVEntry));
     store->indexes = NULL;
@@ -566,7 +622,8 @@ void kv_destroy(KVStore *store) {
     for(int i=0; i<store->capacity; i++) {
         if (store->entries[i].occupied) {
             free(store->entries[i].key);
-            free(store->entries[i].val.data);
+            free(store->entries[i].val->data);
+            free(store->entries[i].val);
         }
     }
     free(store->entries);
