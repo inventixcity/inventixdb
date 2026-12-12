@@ -165,6 +165,10 @@ test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE_NARROW)$(EXE_EXT)
 	@echo "--- Testing the key-value store ---"
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT)
+	@echo "--- Table rows across a close, a reopen and a crash ---"
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --write
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --reopen
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --recover
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)

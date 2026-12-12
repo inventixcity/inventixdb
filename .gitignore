@@ -29,6 +29,8 @@ docs/*.html
 *.log
 *.snap
 *.db
+*.db.ckpt
+*.ckpt.tmp
 
 # Test Files & Artifacts
 check.sql
