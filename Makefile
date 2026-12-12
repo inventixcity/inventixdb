@@ -1,6 +1,16 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Iinclude
-LDFLAGS = -lws2_32 -lpthread -ladvapi32 -lmswsock
+CFLAGS = -Wall -Wextra
+override CPPFLAGS += -Iinclude
+LDFLAGS =
+
+# Winsock and the IOCP extensions only exist on Windows; POSIX builds use
+# the BSD socket API from libc.
+ifeq ($(OS),Windows_NT)
+    PLATFORM_LIBS = -lws2_32 -ladvapi32 -lmswsock
+else
+    PLATFORM_LIBS =
+endif
+LDLIBS = -lpthread -lm $(PLATFORM_LIBS)
 
 # ============================================================================
 # MODULES
@@ -49,7 +59,8 @@ SRC_NOSQL = src/nosql.c
 SRC_CLI = src/main.c
 SRC_SERVER = src/server.c src/distributed.c
 SRC_CLIENT = src/client.c
-SRC_TEST_BTREE = src/test_btree.c
+SRC_TEST_BTREE = tests/test_btree.c
+SRC_TEST_STORAGE = tests/test_storage.c
 
 # Module objects
 OBJ_SAFE_MEM = $(SRC_SAFE_MEM:.c=.o)
@@ -75,58 +86,49 @@ OBJ_CLI = $(SRC_CLI:.c=.o)
 OBJ_SERVER = $(SRC_SERVER:.c=.o)
 OBJ_CLIENT = $(SRC_CLIENT:.c=.o)
 OBJ_TEST_BTREE = $(SRC_TEST_BTREE:.c=.o)
+OBJ_TEST_STORAGE = $(SRC_TEST_STORAGE:.c=.o)
 
 TARGET_CLI = inventixdb
 TARGET_SERVER = inventix-server
 TARGET_CLIENT = inventix-client
 TARGET_TEST_BTREE = test_btree
-TARGET_TEST_RUNNER = test_runner
+TARGET_TEST_STORAGE = test_storage
+# The same tests against a B+ tree whose internal nodes hold only 3 keys, so
+# splits reach several levels with a few dozen rows.
+TARGET_TEST_BTREE_NARROW = test_btree_narrow
+NARROW_FANOUT = -DINTERNAL_NODE_MAX_CELLS=3
+OBJ_TEST_BTREE_NARROW = tests/test_btree_narrow.o tests/btree_narrow.o
 
 # ============================================================================
 # BUILD TARGETS
 # ============================================================================
 
-all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE)
+all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
 
 $(TARGET_CLI): $(OBJ_COMMON) $(OBJ_CLI) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_SERVER): $(OBJ_COMMON) $(OBJ_SERVER) $(OBJ_STORAGE_BTREE) $(OBJ_CLUSTER) $(OBJ_SECURITY) $(OBJ_MEMORY) $(OBJ_NETWORK) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_CLIENT): $(OBJ_CLIENT) $(OBJ_NETWORK) src/logger.o src/config.o $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(TARGET_TEST_BTREE): $(OBJ_TEST_BTREE) $(OBJ_STORAGE_BTREE) src/logger.o src/config.o $(OBJ_SAFE_MEM) $(OBJ_ERROR)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+$(TARGET_TEST_BTREE): $(OBJ_TEST_BTREE) src/btree.o src/buffer_pool.o src/pager.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# ============================================================================
-# TEST RUNNER
-# ============================================================================
-$(TARGET_TEST_RUNNER): tests/test_runner.o $(OBJ_TEST_FRAMEWORK) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+# The storage tests link the same engine as the CLI, without its REPL.
+$(TARGET_TEST_STORAGE): $(OBJ_TEST_STORAGE) $(OBJ_COMMON) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-tests/test_runner.o: tests/test_runner.c
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
+$(TARGET_TEST_BTREE_NARROW): $(OBJ_TEST_BTREE_NARROW) src/buffer_pool.o src/pager.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# Individual test executables
-test_memory: tests/test_memory.o $(OBJ_TEST_FRAMEWORK) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -o $@ $^ $(LDFLAGS)
+tests/test_btree_narrow.o: tests/test_btree.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NARROW_FANOUT) -c -o $@ $<
 
-test_network: tests/test_network.o $(OBJ_TEST_FRAMEWORK) $(OBJ_TIMEOUT) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-
-test_crash_recovery: tests/test_crash_recovery.o $(OBJ_TEST_FRAMEWORK) $(OBJ_STORAGE_BTREE) $(OBJ_SAFE_MEM) $(OBJ_ERROR) src/logger.o src/config.o src/transaction.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-
-tests/test_memory.o: tests/test_memory.c
-	$(CC) $(CFLAGS) -DSAFE_MEM_ENABLED -c $< -o $@
-
-tests/test_network.o: tests/test_network.c
-	$(CC) $(CFLAGS) -c $< -o $@
-
-tests/test_crash_recovery.o: tests/test_crash_recovery.c
-	$(CC) $(CFLAGS) -c $< -o $@
+tests/btree_narrow.o: src/btree.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(NARROW_FANOUT) -c -o $@ $<
 
 ifeq ($(OS),Windows_NT)
     RM = del /q /f
@@ -137,8 +139,10 @@ else
     RM = rm -f
     RMOBJ = rm -f src/*.o
     RMTESTOBJ = rm -f tests/*.o
-    RMEXE = rm -f *.exe
+    RMEXE = rm -f *.exe $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) test_btree.db
 endif
+
+.PHONY: all clean test test-cluster
 
 clean:
 	$(RMOBJ)
@@ -150,43 +154,21 @@ clean:
 # ============================================================================
 ifeq ($(OS),Windows_NT)
     EXE_EXT = .exe
-    RUN_PREFIX =
 else
     EXE_EXT =
-    RUN_PREFIX = ./
 endif
+RUN_PREFIX = ./
 
-test: $(TARGET_TEST_BTREE) $(TARGET_CLI)
+test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
 	@echo "--- Testing B+ Tree Storage Engine ---"
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE)$(EXE_EXT)
-	@echo "--- Testing Parser/Executor (Hinglish Support) ---"
-	$(RUN_PREFIX)$(TARGET_CLI)$(EXE_EXT) < test_hinglish_oneline.sql
-
-# Run test suite
-test-suite: $(TARGET_TEST_RUNNER)
-	@echo ""
-	@echo "=========================================="
-	@echo "  Running Test Suite"
-	@echo "=========================================="
-	@echo ""
-	$(RUN_PREFIX)$(TARGET_TEST_RUNNER)$(EXE_EXT) -v
-
-# Run individual test suites
-test-memory: test_memory
-	$(RUN_PREFIX)test_memory$(EXE_EXT)
-
-test-network-suite: test_network
-	$(RUN_PREFIX)test_network$(EXE_EXT)
-
-test-crash: test_crash_recovery
-	$(RUN_PREFIX)test_crash_recovery$(EXE_EXT)
-
-# Run all tests
-test-all: test test-suite
-	@echo ""
-	@echo "=========================================="
-	@echo "  All Tests Completed"
-	@echo "=========================================="
+	$(RUN_PREFIX)$(TARGET_TEST_BTREE_NARROW)$(EXE_EXT)
+	@echo "--- Testing the key-value store ---"
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT)
+	@echo "--- Table rows across a close, a reopen and a crash ---"
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --write
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --reopen
+	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --recover
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)

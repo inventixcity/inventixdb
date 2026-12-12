@@ -2,6 +2,7 @@
 #define INVENTIX_STORAGE_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <pthread.h>
 
 // Storage Types
@@ -28,6 +29,8 @@ void kv_put(KVStore *store, const char *key, void *data, size_t size, ValueType 
 Value* kv_get(KVStore *store, const char *key);
 void kv_delete(KVStore *store, const char *key);
 void kv_destroy(KVStore *store);
+// Prints the shape of the B+ tree that backs table rows (for debugging).
+void kv_print_btree(KVStore *store, FILE *out);
 
 // Persistence
 void kv_snapshot(KVStore *store);

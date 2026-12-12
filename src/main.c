@@ -66,6 +66,7 @@ void print_help() {
     printf("   SHOW TABLES; / DEKHO TABLES;             - List Tables\n");
     printf("   SHOW DATABASES; / DEKHO DATABASES;       - List Databases\n");
     printf("   CHECKPOINT;                              - Force Save\n");
+    printf("   .btree                                   - Print each table's B+ tree\n");
     printf("   madad / help                             - Show this menu\n");
     printf("   bahar / exit / quit / niklo              - Quit CLI\n");
     printf(ANSI_MAGENTA "===============================" ANSI_RESET "\n\n");
@@ -196,6 +197,7 @@ int main() {
         LOG_ERROR("Authentication failed — exiting.");
         security_shutdown();
         query_cache_shutdown();
+        kv_destroy(store);
         return 1;
     }
 
@@ -219,6 +221,11 @@ int main() {
             continue;
         }
 
+        if (strcmp(buffer, ".btree") == 0) {
+            kv_print_btree(store, stdout);
+            continue;
+        }
+
         TokenList *tokens = tokenize(buffer);
 
         if (tokens->count > 0 && tokens->tokens[0].type != TOKEN_EOF) {
@@ -236,7 +243,8 @@ int main() {
     security_save("security.dat");
     security_shutdown();
     query_cache_shutdown();
-    // kv_close(store); // TODO: Implement cleanup
+    // Writes the B+ tree pages to data.db and checkpoints the log.
+    kv_destroy(store);
     LOG_INFO("InventixDB shutting down...");
     return 0;
 }

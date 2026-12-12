@@ -25,14 +25,17 @@ typedef SOCKET socket_t;
 #define INVALID_SOCK INVALID_SOCKET
 #define SOCK_ERROR SOCKET_ERROR
 #define closesock closesocket
+typedef int sock_len_t;
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
 typedef int socket_t;
+typedef socklen_t sock_len_t;
 #define INVALID_SOCK -1
 #define SOCK_ERROR -1
 #define closesock close

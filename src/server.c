@@ -15,8 +15,9 @@
 #include <time.h>
 #include <ctype.h>
 #include <pthread.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 
 #include "lexer.h"
 #include "parser.h"
@@ -35,23 +36,19 @@
 #include "mvcc.h"
 #include "query_result.h"
 
-#pragma comment(lib, "Ws2_32.lib")
-#pragma comment(lib, "Mswsock.lib")
 
-// strcasestr for Windows
-#ifdef _WIN32
-static char *strcasestr(const char *haystack, const char *needle) {
-    if (!*needle) return (char *)haystack;
+// Case-insensitive substring search (strcasestr is not portable)
+static const char *ci_strstr(const char *haystack, const char *needle) {
+    if (!*needle) return haystack;
     for (; *haystack; haystack++) {
         const char *h = haystack, *n = needle;
         while (*h && *n && tolower((unsigned char)*h) == tolower((unsigned char)*n)) {
             h++; n++;
         }
-        if (!*n) return (char *)haystack;
+        if (!*n) return haystack;
     }
     return NULL;
 }
-#endif
 
 // ============================================================================
 // CONFIGURATION
@@ -174,7 +171,7 @@ static void record_successful_login(IPTracker *tracker) {
 // ============================================================================
 
 typedef struct {
-    SOCKET socket;
+    socket_t socket;
     char client_ip[64];
     int client_port;
     Session *session;
@@ -244,7 +241,7 @@ static int send_error_response(ClientConnection *conn, const char *error_msg) {
 // UTILITY FUNCTIONS
 // ============================================================================
 
-static void send_prompt(SOCKET sock, ClientConnection *conn) {
+static void send_prompt(socket_t sock, ClientConnection *conn) {
     char prompt[256];
     
     if (!conn->authenticated) {
@@ -258,7 +255,7 @@ static void send_prompt(SOCKET sock, ClientConnection *conn) {
     send(sock, prompt, (int)strlen(prompt), 0);
 }
 
-static void send_banner(SOCKET sock, ClientConnection *conn) {
+static void send_banner(socket_t sock, ClientConnection *conn) {
     char banner[2048];
     
     snprintf(banner, sizeof(banner),
@@ -632,7 +629,7 @@ static void handle_create_user(ClientConnection *conn, const char *args) {
     username[i] = '\0';
     
     // Look for PASSWORD keyword
-    const char *pw_start = strcasestr(p, "PASSWORD");
+    const char *pw_start = ci_strstr(p, "PASSWORD");
     if (pw_start) {
         pw_start += 8; // skip "PASSWORD"
         while (*pw_start && isspace(*pw_start)) pw_start++;
@@ -662,7 +659,7 @@ static void handle_create_user(ClientConnection *conn, const char *args) {
     }
     
     // Look for ROLE keyword
-    const char *role_start = strcasestr(args, "ROLE");
+    const char *role_start = ci_strstr(args, "ROLE");
     if (role_start && role_start != args) { // make sure ROLE is not part of username
         role_start += 4; // skip "ROLE"
         while (*role_start && isspace(*role_start)) role_start++;
@@ -779,8 +776,8 @@ static void execute_client_query(ClientConnection *conn, const char *query) {
                 int param_count = 0;
                 
                 // Find USING clause
-                const char *using_ptr = strcasestr(query, "USING");
-                if (!using_ptr) using_ptr = strcasestr(query, "ISTEMAL");
+                const char *using_ptr = ci_strstr(query, "USING");
+                if (!using_ptr) using_ptr = ci_strstr(query, "ISTEMAL");
                 if (using_ptr) {
                     using_ptr = strchr(using_ptr, '(');
                     if (using_ptr) {
@@ -984,7 +981,7 @@ static void *client_handler(void *arg) {
     if (!conn->mem || !conn->query_arena) {
         LOG_ERROR("Failed to allocate session memory for %s:%d", 
                   conn->client_ip, conn->client_port);
-        closesocket(conn->socket);
+        closesock(conn->socket);
         if (conn->mem) session_memory_destroy(conn->mem);
         if (conn->query_arena) arena_destroy(conn->query_arena);
         free(conn);
@@ -1130,7 +1127,7 @@ static void *client_handler(void *arg) {
         security_logout(conn->auth_token);
     }
     
-    closesocket(conn->socket);
+    closesock(conn->socket);
     
     // Cleanup session memory
     size_t final_memory = conn->query_arena ? conn->query_arena->total_used : 0;
@@ -1183,10 +1180,9 @@ static void print_server_info(void) {
 }
 
 int main(int argc, char *argv[]) {
-    WSADATA wsa;
-    SOCKET server_fd, new_socket;
+    socket_t server_fd, new_socket;
     struct sockaddr_in server, client;
-    int c;
+    sock_len_t c;
     
     // Initialize memory tracking
     mem_tracking_enable(true);
@@ -1228,8 +1224,12 @@ int main(int argc, char *argv[]) {
     pthread_mutex_init(&g_client_lock, NULL);
     print_server_banner();
     
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        fprintf(stderr, "Winsock init failed\n");
+#ifndef _WIN32
+    // A client that disconnects mid-send must not kill the server
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    if (net_init() != 0) {
+        fprintf(stderr, "Network init failed\n");
         return 1;
     }
     
@@ -1243,7 +1243,7 @@ int main(int argc, char *argv[]) {
     server.sin_addr.s_addr = INADDR_ANY;
     server.sin_port = htons(g_port);
     
-    if (bind(server_fd, (struct sockaddr *)&server, sizeof(server)) == SOCKET_ERROR) {
+    if (bind(server_fd, (struct sockaddr *)&server, sizeof(server)) == SOCK_ERROR) {
         fprintf(stderr, "Bind failed\n");
         return 1;
     }
@@ -1255,13 +1255,13 @@ int main(int argc, char *argv[]) {
     
     c = sizeof(struct sockaddr_in);
     
-    while (g_running && (new_socket = accept(server_fd, (struct sockaddr *)&client, &c)) != INVALID_SOCKET) {
+    while (g_running && (new_socket = accept(server_fd, (struct sockaddr *)&client, &c)) != INVALID_SOCK) {
         // Disable Nagle's algorithm for instant response delivery
         int nodelay = 1;
         setsockopt(new_socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof(nodelay));
         
         ClientConnection *conn = calloc(1, sizeof(ClientConnection));
-        if (!conn) { closesocket(new_socket); continue; }
+        if (!conn) { closesock(new_socket); continue; }
         
         conn->socket = new_socket;
         inet_ntop(AF_INET, &client.sin_addr, conn->client_ip, sizeof(conn->client_ip));
@@ -1275,7 +1275,7 @@ int main(int argc, char *argv[]) {
         if (is_ip_blacklisted(conn->client_ip)) {
             LOG_SECURITY("Rejected connection from blacklisted IP %s:%d",
                          conn->client_ip, conn->client_port);
-            closesocket(new_socket);
+            closesock(new_socket);
             free(conn);
             continue;
         }
@@ -1292,13 +1292,13 @@ int main(int argc, char *argv[]) {
         if (pthread_create(&thread, NULL, client_handler, conn) != 0) {
             if (conn->stmt_store) stmt_store_destroy(conn->stmt_store);
             free(conn);
-            closesocket(new_socket);
+            closesock(new_socket);
             continue;
         }
         pthread_detach(thread);
     }
     
-    closesocket(server_fd);
+    closesock(server_fd);
     
     // Print memory statistics before shutdown
     LOG_INFO("Server shutting down...");
@@ -1311,7 +1311,7 @@ int main(int argc, char *argv[]) {
     join_shutdown();
     mvcc_shutdown();
     security_shutdown();
-    WSACleanup();
+    net_shutdown();
     pthread_mutex_destroy(&g_client_lock);
     
     LOG_INFO("InventixDB Server shutdown complete");
