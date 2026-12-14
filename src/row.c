@@ -50,35 +50,52 @@ void* row_serialize(NodeList *values, size_t *out_size) {
 }
 
 char** row_deserialize(void *data, size_t size, int *out_count) {
-    if (!data || size < sizeof(int)) return NULL;
-    
-    unsigned char *ptr = (unsigned char*)data;
-    
+    if (out_count) *out_count = 0;
+    if (!data || !out_count || size < sizeof(int)) return NULL;
+
+    const unsigned char *ptr = (const unsigned char*)data;
+    size_t remaining = size;
+
     // Read count
     int count;
     memcpy(&count, ptr, sizeof(int));
     ptr += sizeof(int);
-    
-    if (count < 0 || count > 1000) { // Sanity check
-        return NULL; 
+    remaining -= sizeof(int);
+
+    // Every column needs at least its length field, so a count larger than
+    // the rest of the buffer can hold is corrupt.
+    if (count < 0 || count > 1000 || (size_t)count > remaining / sizeof(int)) {
+        return NULL;
     }
-    
-    char **result = malloc(sizeof(char*) * count);
-    
-    for(int i=0; i<count; i++) {
+
+    // Allocate at least one slot so an empty row is not mistaken for failure.
+    char **result = calloc(count > 0 ? (size_t)count : 1, sizeof(char*));
+    if (!result) return NULL;
+
+    for (int i = 0; i < count; i++) {
         int len;
+        if (remaining < sizeof(int)) goto fail;
         memcpy(&len, ptr, sizeof(int));
         ptr += sizeof(int);
-        
-        result[i] = malloc(len + 1);
-        memcpy(result[i], ptr, len);
+        remaining -= sizeof(int);
+
+        if (len < 0 || (size_t)len > remaining) goto fail;
+
+        result[i] = malloc((size_t)len + 1);
+        if (!result[i]) goto fail;
+        memcpy(result[i], ptr, (size_t)len);
         result[i][len] = '\0';
-        
+
         ptr += len;
+        remaining -= (size_t)len;
     }
-    
+
     *out_count = count;
     return result;
+
+fail:
+    row_free_result(result, count);
+    return NULL;
 }
 
 void row_free_result(char **columns, int count) {

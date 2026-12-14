@@ -4,16 +4,16 @@
 #include "btree.h"
 
 // Accessors for Leaf Node Headers
-uint32_t* leaf_node_num_cells(void* node) {
-    return (uint32_t *)((char*)node + LEAF_NODE_NUM_CELLS_OFFSET);
+node_u32* leaf_node_num_cells(void* node) {
+    return (node_u32 *)((char*)node + LEAF_NODE_NUM_CELLS_OFFSET);
 }
 
 void* leaf_node_cell(void* node, uint32_t cell_num) {
     return (char*)node + LEAF_NODE_HEADER_SIZE + cell_num * LEAF_NODE_CELL_SIZE;
 }
 
-uint32_t* leaf_node_key(void* node, uint32_t cell_num) {
-    return (uint32_t*)leaf_node_cell(node, cell_num);
+node_u32* leaf_node_key(void* node, uint32_t cell_num) {
+    return (node_u32*)leaf_node_cell(node, cell_num);
 }
 
 void* leaf_node_value(void* node, uint32_t cell_num) {
@@ -27,8 +27,7 @@ void leaf_node_init(void* node) {
     uint8_t *is_root = (uint8_t*)((char*)node + IS_ROOT_OFFSET);
     *is_root = 0;
     
-    uint32_t *num_cells = leaf_node_num_cells(node);
-    *num_cells = 0;
+    *leaf_node_num_cells(node) = 0;
 }
 
 // DB Management
