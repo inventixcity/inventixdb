@@ -402,6 +402,41 @@ static void phase_recover(void) {
  * The parser does not free ASTs or token lists yet (main.c has the same
  * TODO), so LeakSanitizer would fail every SQL phase on them.
  */
+/*
+ * A data.db that ends in a partial page must not be opened: kv_create returns
+ * NULL and leaves the file, and every other store file, as they were.
+ */
+static void test_partial_page_is_refused(void) {
+    remove_store_files();
+    FILE *f = fopen("data.db", "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    for (int i = 0; i < 4097; i++) fputc((i * 13 + 5) & 0xff, f);
+    fclose(f);
+
+    KVStore *store = kv_create();
+    CHECK(store == NULL);
+    if (store) kv_destroy(store);
+
+    long size = 0;
+    char *data = read_file("data.db", &size);
+    CHECK(data != NULL && size == 4097);
+    int same = data != NULL;
+    for (long i = 0; data && i < size; i++) {
+        if ((unsigned char)data[i] != ((i * 13 + 5) & 0xff)) same = 0;
+    }
+    CHECK(same);
+    free(data);
+
+    FILE *log = fopen("inventix.log", "rb");
+    CHECK(log == NULL);
+    if (log) fclose(log);
+    FILE *ckpt = fopen("data.db.ckpt", "rb");
+    CHECK(ckpt == NULL);
+    if (ckpt) fclose(ckpt);
+    remove_store_files();
+}
+
 const char *__lsan_default_suppressions(void);
 const char *__lsan_default_suppressions(void) {
     return "leak:create_node\nleak:parse\nleak:tokenize\n";
@@ -423,6 +458,7 @@ int main(int argc, char **argv) {
         return 2;
     } else {
         test_many_keys_and_deletes();
+        test_partial_page_is_refused();
     }
 
     if (g_failures) {

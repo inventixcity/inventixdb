@@ -871,6 +871,8 @@ void kv_recover(KVStore *store) {
     }
 }
 
+// Returns NULL if data.db cannot be opened, for example when it is not a
+// whole number of pages; the files on disk are then left as they were.
 KVStore* kv_create() {
     KVStore *store = malloc(sizeof(KVStore));
     store->capacity = get_initial_capacity();
@@ -887,6 +889,15 @@ KVStore* kv_create() {
     store->trees = NULL;
     restore_tree_file_after_crash();
     store->btree_table = db_open(TREE_FILE);
+    if (!store->btree_table) {
+        // db_open has said why on stderr. Stop before the log is replayed
+        // or opened, so nothing on disk changes.
+        LOG_STORAGE(LOG_LEVEL_ERROR, "Could not open %s", TREE_FILE);
+        pthread_mutex_destroy(&store->lock);
+        free(store->entries);
+        free(store);
+        return NULL;
+    }
     kv_load_trees(store);
 
     kv_recover(store);
