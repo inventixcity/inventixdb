@@ -3,9 +3,17 @@
 #include <string.h>
 #include "buffer_pool.h"
 
+// Returns NULL when the file cannot be opened (see pager_open).
 BufferPool* buffer_pool_init(const char* filename) {
     BufferPool *pool = malloc(sizeof(BufferPool));
+    if (!pool) {
+        return NULL;
+    }
     pool->pager = pager_open(filename);
+    if (!pool->pager) {
+        free(pool);
+        return NULL;
+    }
     pool->clock = 0;
     
     for (int i = 0; i < POOL_SIZE; i++) {

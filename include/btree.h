@@ -91,6 +91,8 @@ typedef struct {
 // subtree. The right child (in the header) holds every key above the last cell.
 
 // Function prototypes
+// Returns NULL, with the reason on stderr, if the file cannot be opened or
+// is not a whole number of pages; the file is then left as it was.
 Table* db_open(const char* filename);
 void db_close(Table* table);
 

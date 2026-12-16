@@ -134,7 +134,14 @@ static void set_parent(Table* table, uint32_t page_num, uint32_t parent_page_num
 // DB Management
 Table* db_open(const char* filename) {
     Table* table = malloc(sizeof(Table));
+    if (!table) {
+        return NULL;
+    }
     table->pager = buffer_pool_init(filename);
+    if (!table->pager) {
+        free(table);
+        return NULL;
+    }
 
     uint32_t num_pages = table->pager->pager->file_length / PAGE_SIZE;
     if (num_pages == 0) {

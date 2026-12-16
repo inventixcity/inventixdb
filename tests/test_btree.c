@@ -721,6 +721,97 @@ static void test_full_table_rejects_inserts(void) {
     remove(TEST_DB);
 }
 
+/* Writes `size` bytes of a fixed pattern to path. */
+static void write_pattern_file(const char *path, long size) {
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    for (long i = 0; i < size; i++) {
+        fputc((int)((i * 31 + 7) & 0xff), f);
+    }
+    fclose(f);
+}
+
+/* True if path holds exactly the bytes write_pattern_file wrote. */
+static int has_pattern_file(const char *path, long size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    long i = 0;
+    int c;
+    int same = 1;
+    while ((c = fgetc(f)) != EOF) {
+        if (i >= size || c != (int)((i * 31 + 7) & 0xff)) same = 0;
+        i++;
+    }
+    fclose(f);
+    return same && i == size;
+}
+
+static long file_length(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fclose(f);
+    return n;
+}
+
+static void test_open_creates_missing_file(void) {
+    remove(TEST_DB);
+    Pager *pager = pager_open(TEST_DB);
+    CHECK(pager != NULL);
+    if (pager) {
+        CHECK(pager->file_length == 0);
+        CHECK(pager_get_num_pages(pager) == 0);
+        pager_close(pager);
+    }
+    CHECK(file_length(TEST_DB) == 0);
+
+    /* An empty existing file is a new database as well. */
+    Table *table = db_open(TEST_DB);
+    CHECK(table != NULL);
+    if (table) db_close(table);
+    CHECK(file_length(TEST_DB) == PAGE_SIZE);
+    remove(TEST_DB);
+}
+
+static void test_open_accepts_whole_pages(void) {
+    write_pattern_file(TEST_DB, 2 * PAGE_SIZE);
+    Pager *pager = pager_open(TEST_DB);
+    CHECK(pager != NULL);
+    if (pager) {
+        CHECK(pager->file_length == 2 * PAGE_SIZE);
+        CHECK(pager_get_num_pages(pager) == 2);
+        unsigned char page[PAGE_SIZE];
+        pager_read(pager, 1, page);
+        CHECK(page[0] == (unsigned char)((PAGE_SIZE * 31 + 7) & 0xff));
+        pager_close(pager);
+    }
+    CHECK(has_pattern_file(TEST_DB, 2 * PAGE_SIZE));
+    remove(TEST_DB);
+}
+
+static void test_open_rejects_partial_page(void) {
+    static const long sizes[] = { 1, PAGE_SIZE - 1, PAGE_SIZE + 1, 3 * PAGE_SIZE + 100 };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        write_pattern_file(TEST_DB, sizes[i]);
+        Pager *pager = pager_open(TEST_DB);
+        CHECK(pager == NULL);
+        if (pager) pager_close(pager);
+
+        BufferPool *pool = buffer_pool_init(TEST_DB);
+        CHECK(pool == NULL);
+        if (pool) buffer_pool_close(pool);
+
+        Table *table = db_open(TEST_DB);
+        CHECK(table == NULL);
+        if (table) db_close(table);
+
+        CHECK(has_pattern_file(TEST_DB, sizes[i]));
+    }
+    remove(TEST_DB);
+}
+
 int main(void) {
     test_layout();
     test_new_table_is_empty();
@@ -739,6 +830,9 @@ int main(void) {
     test_full_table_rejects_inserts();
     test_get_finds_only_stored_keys();
     test_two_trees_share_a_file();
+    test_open_creates_missing_file();
+    test_open_accepts_whole_pages();
+    test_open_rejects_partial_page();
 
     if (g_failures) {
         fprintf(stderr, "test_btree: %d of %d checks failed\n", g_failures, g_checks);
