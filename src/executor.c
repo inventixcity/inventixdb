@@ -1020,8 +1020,12 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
 
     // Cleanup
     if (ctx.col_names) {
-        for(int i=0; i<ctx.col_count; i++) free(ctx.col_names[i]);
+        for(int i=0; i<ctx.col_count; i++) {
+            free(ctx.col_names[i]);
+            free(ctx.col_types[i]);
+        }
         free(ctx.col_names);
+        free(ctx.col_types);
     }
     if (ctx.proj_indices) free(ctx.proj_indices);
     if (ctx.proj_func_types) free(ctx.proj_func_types);
@@ -1311,6 +1315,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
                     if (!head) head = item; else tail->next = item;
                     tail = item;
                 }
+                free(values); // the strings now belong to the list
                 
                 size_t new_size;
                 void *new_row = row_serialize(head, &new_size);
