@@ -10,6 +10,7 @@ test_btree
 test_btree_narrow
 test_storage
 test_storage.tmp/
+open_partial_page.tmp/
 test_runner
 test_memory
 test_network

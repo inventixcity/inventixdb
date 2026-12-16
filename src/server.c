@@ -1234,6 +1234,10 @@ int main(int argc, char *argv[]) {
     }
     
     global_store = kv_create();
+    if (!global_store) {
+        fprintf(stderr, "Server cannot start: the database in this directory could not be opened.\n");
+        return 1;
+    }
     server_fd = socket(AF_INET, SOCK_STREAM, 0);
     
     int opt = 1;

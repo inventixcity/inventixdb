@@ -181,6 +181,12 @@ int main() {
 
     // Initialize Global Store
     KVStore *store = kv_create();
+    if (!store) {
+        fprintf(stderr, "InventixDB cannot start: the database in this directory could not be opened.\n");
+        LOG_ERROR("Could not open the database, exiting.");
+        query_cache_shutdown();
+        return 1;
+    }
     sys_init(store);
     auth_init(store);
     

@@ -159,7 +159,7 @@ else
 endif
 RUN_PREFIX = ./
 
-test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
+test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(TARGET_CLI)
 	@echo "--- Testing B+ Tree Storage Engine ---"
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE)$(EXE_EXT)
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE_NARROW)$(EXE_EXT)
@@ -169,6 +169,8 @@ test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --write
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --reopen
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --recover
+	@echo "--- Opening a database that ends in a partial page ---"
+	sh tests/open_partial_page.sh $(TARGET_CLI)$(EXE_EXT)
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)
