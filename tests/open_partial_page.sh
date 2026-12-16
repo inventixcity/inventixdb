@@ -35,7 +35,8 @@ grep -q "data.db is 4097 bytes" stderr.txt && grep -q "cannot start" stderr.txt 
     cat stderr.txt >&2
     fail "stderr does not explain the error"
 }
-cmp -s data.db expected.db || fail "data.db was modified"
+# cksum is in coreutils; cmp is not installed on every MSYS2 runner.
+[ "$(cksum < data.db)" = "$(cksum < expected.db)" ] || fail "data.db was modified"
 [ ! -e inventix.log ] || fail "the write-ahead log was created"
 
 cd .. && rm -rf "$dir"
