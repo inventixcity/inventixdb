@@ -61,6 +61,7 @@ SRC_SERVER = src/server.c src/distributed.c
 SRC_CLIENT = src/client.c
 SRC_TEST_BTREE = tests/test_btree.c
 SRC_TEST_STORAGE = tests/test_storage.c
+SRC_TEST_BUFFER_POOL = tests/test_buffer_pool.c
 
 # Module objects
 OBJ_SAFE_MEM = $(SRC_SAFE_MEM:.c=.o)
@@ -87,12 +88,14 @@ OBJ_SERVER = $(SRC_SERVER:.c=.o)
 OBJ_CLIENT = $(SRC_CLIENT:.c=.o)
 OBJ_TEST_BTREE = $(SRC_TEST_BTREE:.c=.o)
 OBJ_TEST_STORAGE = $(SRC_TEST_STORAGE:.c=.o)
+OBJ_TEST_BUFFER_POOL = $(SRC_TEST_BUFFER_POOL:.c=.o)
 
 TARGET_CLI = inventixdb
 TARGET_SERVER = inventix-server
 TARGET_CLIENT = inventix-client
 TARGET_TEST_BTREE = test_btree
 TARGET_TEST_STORAGE = test_storage
+TARGET_TEST_BUFFER_POOL = test_buffer_pool
 # The same tests against a B+ tree whose internal nodes hold only 3 keys, so
 # splits reach several levels with a few dozen rows.
 TARGET_TEST_BTREE_NARROW = test_btree_narrow
@@ -103,7 +106,7 @@ OBJ_TEST_BTREE_NARROW = tests/test_btree_narrow.o tests/btree_narrow.o
 # BUILD TARGETS
 # ============================================================================
 
-all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE)
+all: $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(TARGET_TEST_BUFFER_POOL)
 
 $(TARGET_CLI): $(OBJ_COMMON) $(OBJ_CLI) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -119,6 +122,9 @@ $(TARGET_TEST_BTREE): $(OBJ_TEST_BTREE) src/btree.o src/buffer_pool.o src/pager.
 
 # The storage tests link the same engine as the CLI, without its REPL.
 $(TARGET_TEST_STORAGE): $(OBJ_TEST_STORAGE) $(OBJ_COMMON) $(OBJ_STORAGE_BTREE) $(OBJ_SECURITY) $(OBJ_PREPARED) $(OBJ_INDEX) $(OBJ_OPTIMIZER) $(OBJ_JOIN) $(OBJ_MVCC) $(OBJ_QUERY_RESULT) $(OBJ_BACKUP) $(OBJ_NOSQL) $(OBJ_SAFE_MEM) $(OBJ_ERROR) $(OBJ_TIMEOUT)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(TARGET_TEST_BUFFER_POOL): $(OBJ_TEST_BUFFER_POOL) src/buffer_pool.o src/pager.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TARGET_TEST_BTREE_NARROW): $(OBJ_TEST_BTREE_NARROW) src/buffer_pool.o src/pager.o
@@ -139,7 +145,7 @@ else
     RM = rm -f
     RMOBJ = rm -f src/*.o
     RMTESTOBJ = rm -f tests/*.o
-    RMEXE = rm -f *.exe $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) test_btree.db
+    RMEXE = rm -f *.exe $(TARGET_CLI) $(TARGET_SERVER) $(TARGET_CLIENT) $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(TARGET_TEST_BUFFER_POOL) test_btree.db test_buffer_pool.db
 endif
 
 .PHONY: all clean test test-cluster
@@ -159,10 +165,12 @@ else
 endif
 RUN_PREFIX = ./
 
-test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(TARGET_CLI)
+test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(TARGET_TEST_BUFFER_POOL) $(TARGET_CLI)
 	@echo "--- Testing B+ Tree Storage Engine ---"
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE)$(EXE_EXT)
 	$(RUN_PREFIX)$(TARGET_TEST_BTREE_NARROW)$(EXE_EXT)
+	@echo "--- Buffer pool write failures ---"
+	$(RUN_PREFIX)$(TARGET_TEST_BUFFER_POOL)$(EXE_EXT)
 	@echo "--- Testing the key-value store ---"
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT)
 	@echo "--- Table rows across a close, a reopen and a crash ---"

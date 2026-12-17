@@ -25,7 +25,8 @@ typedef struct {
 
 Pager* pager_open(const char* filename);
 void pager_read(Pager* pager, uint32_t page_num, void* out_data);
-void pager_write(Pager* pager, uint32_t page_num, const void* data);
+// Returns 0 once the page has been written and flushed, -1 on any error.
+int pager_write(Pager* pager, uint32_t page_num, const void* data);
 void pager_close(Pager* pager);
 uint32_t pager_get_num_pages(Pager* pager);
 

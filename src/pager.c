@@ -80,13 +80,35 @@ void pager_read(Pager* pager, uint32_t page_num, void* out_data) {
     }
 }
 
-void pager_write(Pager* pager, uint32_t page_num, const void* data) {
-    fseek(pager->file_descriptor, (long)page_num * PAGE_SIZE, SEEK_SET);
-    size_t bytes_written = fwrite(data, 1, PAGE_SIZE, pager->file_descriptor);
-    if (bytes_written != PAGE_SIZE) {
-        printf("Could not write full page to disk.\n");
+// Writes one page and flushes it to the operating system. Returns 0 on
+// success and -1, with the reason on stderr, if the seek, the write or the
+// flush failed; the page must then be treated as not yet on disk.
+int pager_write(Pager* pager, uint32_t page_num, const void* data) {
+    FILE *fd = pager->file_descriptor;
+    if (fseek(fd, (long)page_num * PAGE_SIZE, SEEK_SET) != 0) {
+        fprintf(stderr, "Could not seek to page %u of %s: %s\n",
+                (unsigned)page_num, pager->filename, strerror(errno));
+        clearerr(fd);
+        return -1;
     }
-    fflush(pager->file_descriptor);
+    errno = 0;
+    size_t bytes_written = fwrite(data, 1, PAGE_SIZE, fd);
+    if (bytes_written != PAGE_SIZE) {
+        fprintf(stderr, "Could not write page %u of %s (%zu of %d bytes written): %s\n",
+                (unsigned)page_num, pager->filename, bytes_written, PAGE_SIZE,
+                errno ? strerror(errno) : "write error");
+        clearerr(fd);
+        return -1;
+    }
+    errno = 0;
+    if (fflush(fd) != 0) {
+        fprintf(stderr, "Could not flush page %u of %s: %s\n",
+                (unsigned)page_num, pager->filename,
+                errno ? strerror(errno) : "write error");
+        clearerr(fd);
+        return -1;
+    }
+    return 0;
 }
 
 void pager_close(Pager* pager) {
