@@ -20,7 +20,9 @@ void* buffer_pool_get_page(BufferPool* pool, uint32_t page_id);
 void buffer_pool_pin(BufferPool* pool, uint32_t page_id);
 void buffer_pool_unpin(BufferPool* pool, uint32_t page_id);
 void buffer_pool_mark_dirty(BufferPool* pool, uint32_t page_id);
-void buffer_pool_flush_all(BufferPool* pool);
-void buffer_pool_close(BufferPool* pool);
+// Both return 0 on success and -1 if a dirty page could not be written.
+// flush_all leaves such pages dirty and resident so they can be retried.
+int buffer_pool_flush_all(BufferPool* pool);
+int buffer_pool_close(BufferPool* pool);
 
 #endif
