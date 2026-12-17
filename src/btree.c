@@ -175,9 +175,10 @@ uint32_t btree_alloc_root(Table* table) {
     return page_num;
 }
 
-void db_close(Table* table) {
-    buffer_pool_close(table->pager);
+int db_close(Table* table) {
+    int rc = buffer_pool_close(table->pager);
     free(table);
+    return rc;
 }
 
 // Index of the child that holds `key`: the first cell whose key is >= `key`,

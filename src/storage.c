@@ -87,7 +87,7 @@ struct IndexBuilderCtx {
 // Forward Declarations
 void kv_add_to_index(Index *idx, const char *val, const char *pk);
 SkipNode* create_skip_node(int level, const char *value, const char *pk);
-void kv_snapshot_internal(KVStore *store);
+int kv_snapshot_internal(KVStore *store);
 void kv_recover(KVStore *store);
 int kv_put_internal(KVStore *store, const char *key, void *data, size_t size, ValueType type);
 
@@ -737,14 +737,20 @@ void kv_iterate(KVStore *store, KVIteratorCallback callback, void *ctx) {
 
 // Checkpoint: writes every dirty tree page to data.db and copies it to
 // data.db.ckpt, then writes a snapshot of the keys the trees do not hold,
-// then empties the log.
-void kv_snapshot_internal(KVStore *store) {
+// then empties the log. Returns 0, or -1 if any step failed; the log is
+// then kept, so the next open replays it.
+int kv_snapshot_internal(KVStore *store) {
     // Internal function - assumes lock is already held
     if (store->btree_table) {
-        buffer_pool_flush_all(store->btree_table->pager);
+        if (buffer_pool_flush_all(store->btree_table->pager) != 0) {
+            // data.db may now hold some of the new pages but not all of them.
+            // Keep the log and the previous checkpoint so a restart can rebuild.
+            LOG_STORAGE(LOG_LEVEL_ERROR, "Could not write every page of %s, keeping the log", TREE_FILE);
+            return -1;
+        }
         if (copy_file_atomically(TREE_FILE, TREE_CHECKPOINT_FILE) != 0) {
             LOG_STORAGE(LOG_LEVEL_ERROR, "Could not copy %s to %s, keeping the log", TREE_FILE, TREE_CHECKPOINT_FILE);
-            return;
+            return -1;
         }
     }
 
@@ -757,7 +763,7 @@ void kv_snapshot_internal(KVStore *store) {
     FILE *snap = fopen(snap_tmp, "wb");
     if (!snap) {
          LOG_STORAGE(LOG_LEVEL_ERROR, "Could not write %s, keeping the log", snap_tmp);
-         return;
+         return -1;
     }
     
     int valid_count = 0;
@@ -796,12 +802,22 @@ void kv_snapshot_internal(KVStore *store) {
     if (truncated) fclose(truncated);
     store->log_fp = fopen(log_path, "ab");
     store->log_size = 0; // Reset Auto-Checkpoint counter
+    return 0;
 }
 
-void kv_snapshot(KVStore *store) {
+// The Table for data.db: its own tree is the catalog and its pager holds
+// every table tree. Not in storage.h, which does not include btree.h; the
+// storage tests declare it to make writes to data.db fail.
+Table *kv_tree_file(KVStore *store);
+Table *kv_tree_file(KVStore *store) {
+    return store->btree_table;
+}
+
+int kv_snapshot(KVStore *store) {
     pthread_mutex_lock(&store->lock);
-    kv_snapshot_internal(store);
+    int rc = kv_snapshot_internal(store);
     pthread_mutex_unlock(&store->lock);
+    return rc;
 }
 
 void kv_recover(KVStore *store) {
@@ -928,10 +944,11 @@ void kv_print_btree(KVStore *store, FILE *out) {
 }
 
 // Checkpoints, so the trees are flushed and the log is empty, then frees
-// the store.
-void kv_destroy(KVStore *store) {
+// the store. Returns -1 if the checkpoint or the final write of data.db
+// failed; the log is then left in place for the next open to replay.
+int kv_destroy(KVStore *store) {
     pthread_mutex_lock(&store->lock);
-    kv_snapshot_internal(store);
+    int rc = kv_snapshot_internal(store);
     pthread_mutex_unlock(&store->lock);
     if (store->log_fp) fclose(store->log_fp);
 
@@ -941,8 +958,8 @@ void kv_destroy(KVStore *store) {
         free(store->trees);
         store->trees = next;
     }
-    if (store->btree_table) {
-        db_close(store->btree_table);
+    if (store->btree_table && db_close(store->btree_table) != 0) {
+        rc = -1;
     }
     
     pthread_mutex_destroy(&store->lock);
@@ -956,6 +973,7 @@ void kv_destroy(KVStore *store) {
     }
     free(store->entries);
     free(store);
+    return rc;
 }
 
 // Helpers

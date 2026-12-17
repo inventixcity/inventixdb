@@ -36,6 +36,10 @@
 #include "config.h"
 #include "logger.h"
 #include "transaction.h"
+#include "btree.h"
+
+/* Defined in storage.c, which owns the data.db Table. */
+Table *kv_tree_file(KVStore *store);
 
 #define SCRATCH_DIR "test_storage.tmp"
 
@@ -437,6 +441,59 @@ static void test_partial_page_is_refused(void) {
     remove_store_files();
 }
 
+/*
+ * When the final write of data.db fails, kv_destroy must report it and keep
+ * the log, so the next open still has every row. Writes are made to fail by
+ * reopening the pager's file read-only.
+ */
+static void test_failed_final_flush_keeps_the_log(void) {
+    enum { N = 40 };
+    char sql[160], name[32];
+    SessionContext session;
+    remove_store_files();
+
+    KVStore *store = open_store(&session);
+    CHECK(store != NULL);
+    if (!store) return;
+    exec_sql(store, &session, "CREATE TABLE flushed (id INT PRIMARY KEY, name TEXT);");
+    for (int id = 1; id <= N; id++) {
+        snprintf(sql, sizeof(sql), "INSERT INTO flushed VALUES (%d, 'flush%04dq');", id, id);
+        exec_sql(store, &session, sql);
+    }
+    long log_before = -1;
+    free(read_file("inventix.log", &log_before));
+    CHECK(log_before > 0);
+
+    Pager *pager = kv_tree_file(store)->pager->pager;
+    fclose(pager->file_descriptor);
+    pager->file_descriptor = fopen("data.db", "rb");
+    CHECK(pager->file_descriptor != NULL);
+    CHECK(kv_destroy(store) == -1);
+
+    long log_after = -1;
+    free(read_file("inventix.log", &log_after));
+    CHECK(log_after == log_before);
+
+    /* The next open replays the log and every row is back. */
+    store = open_store(&session);
+    CHECK(store != NULL);
+    if (!store) return;
+    char *all = run_sql(store, &session, "SELECT * FROM flushed;");
+    int wrong = 0;
+    for (int id = 1; id <= N; id++) {
+        snprintf(name, sizeof(name), "flush%04dq", id);
+        if (count_occurrences(all, name) != 1) wrong++;
+    }
+    free(all);
+    CHECK(wrong == 0);
+    CHECK(kv_destroy(store) == 0);
+
+    /* After a clean close the log is empty. */
+    free(read_file("inventix.log", &log_after));
+    CHECK(log_after == 0);
+    remove_store_files();
+}
+
 const char *__lsan_default_suppressions(void);
 const char *__lsan_default_suppressions(void) {
     return "leak:create_node\nleak:parse\nleak:tokenize\n";
@@ -459,6 +516,7 @@ int main(int argc, char **argv) {
     } else {
         test_many_keys_and_deletes();
         test_partial_page_is_refused();
+        test_failed_final_flush_keeps_the_log();
     }
 
     if (g_failures) {

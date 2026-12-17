@@ -94,7 +94,9 @@ typedef struct {
 // Returns NULL, with the reason on stderr, if the file cannot be opened or
 // is not a whole number of pages; the file is then left as it was.
 Table* db_open(const char* filename);
-void db_close(Table* table);
+// Writes every dirty page and frees the table. Returns 0, or -1 if a page
+// could not be written (the table is freed either way).
+int db_close(Table* table);
 
 // Allocates an empty root leaf for another tree in the same file and returns
 // its page number, or UINT32_MAX if the file has no free page. A Table with

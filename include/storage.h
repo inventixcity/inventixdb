@@ -30,12 +30,15 @@ KVStore* kv_create();
 void kv_put(KVStore *store, const char *key, void *data, size_t size, ValueType type);
 Value* kv_get(KVStore *store, const char *key);
 void kv_delete(KVStore *store, const char *key);
-void kv_destroy(KVStore *store);
+// Checkpoints and frees the store. Returns 0, or -1 if the data could not
+// all be written; the log is then kept for the next kv_create to replay.
+int kv_destroy(KVStore *store);
 // Prints the shape of the B+ tree that backs table rows (for debugging).
 void kv_print_btree(KVStore *store, FILE *out);
 
 // Persistence
-void kv_snapshot(KVStore *store);
+// Returns 0, or -1 if the checkpoint failed and the log was kept.
+int kv_snapshot(KVStore *store);
 void kv_recover(KVStore *store);
 
 // Indexing
