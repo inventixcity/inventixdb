@@ -12,6 +12,7 @@ test_storage
 test_buffer_pool
 test_storage.tmp/
 open_partial_page.tmp/
+exit_on_failed_flush.tmp/
 test_runner
 test_memory
 test_network

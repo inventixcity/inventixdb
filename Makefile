@@ -179,6 +179,8 @@ test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(
 	$(RUN_PREFIX)$(TARGET_TEST_STORAGE)$(EXE_EXT) --recover
 	@echo "--- Opening a database that ends in a partial page ---"
 	sh tests/open_partial_page.sh $(TARGET_CLI)$(EXE_EXT)
+	@echo "--- Exiting when data.db cannot be written ---"
+	sh tests/exit_on_failed_flush.sh $(TARGET_CLI)$(EXE_EXT)
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)

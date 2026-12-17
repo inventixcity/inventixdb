@@ -1395,7 +1395,10 @@ void execute_checkpoint(ASTNode *node, KVStore *store, SessionContext *ctx, FILE
     (void)node; // Unused
     (void)ctx;
     fprintf(out, "Initiating Checkpoint...\n");
-    kv_snapshot(store);
+    if (kv_snapshot(store) != 0) {
+        fprintf(out, "Checkpoint failed: the database could not be written. The log was kept.\n");
+        return;
+    }
     fprintf(out, "Checkpoint Complete. Log Truncated.\n");
 }
 

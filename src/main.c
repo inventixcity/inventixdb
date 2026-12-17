@@ -250,7 +250,12 @@ int main() {
     security_shutdown();
     query_cache_shutdown();
     // Writes the B+ tree pages to data.db and checkpoints the log.
-    kv_destroy(store);
+    if (kv_destroy(store) != 0) {
+        fprintf(stderr, "InventixDB could not write the database on exit; "
+                        "the log was kept and will be replayed on the next start.\n");
+        LOG_ERROR("Final flush failed, exiting with an error.");
+        return 1;
+    }
     LOG_INFO("InventixDB shutting down...");
     return 0;
 }
