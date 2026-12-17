@@ -922,7 +922,7 @@ KVStore* kv_create() {
     // kv_recover opens log for appending at the end. 
     // If kv_recover didn't run (fresh), we need to handle it.
     if (!store->log_fp) {
-        store->log_fp = fopen(get_log_file(), "a"); // Ensure open
+        store->log_fp = fopen(get_log_file(), "ab"); // Binary: text mode would turn \n into \r\n on Windows
         store->log_size = 0;
     }
 
