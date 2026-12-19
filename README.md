@@ -280,10 +280,41 @@ make test_btree        # B+ Tree tests
 ```bash
 # Start the interactive CLI
 ./inventixdb
-
-# Execute an SQL file
-./inventixdb < script.sql
 ```
+
+### Batch Mode
+
+`--batch` runs a script without a prompt, for use from shell scripts and CI:
+
+```bash
+export INVENTIXDB_USER=admin
+export INVENTIXDB_PASSWORD='...'     # never passed on the command line
+
+./inventixdb --batch script.sql          # results as TSV
+./inventixdb --batch - --json < script.sql   # statements from stdin, results as JSON
+```
+
+- Statements end with `;` and may span several lines. A `;` inside a quoted
+  string does not end a statement, and `-- ...` comments are ignored.
+- Only `SELECT` results are written to stdout. Each result is a header line
+  with the column names followed by one line per row, columns separated by
+  tabs; tab, newline, carriage return and backslash inside values are written
+  as `\t`, `\n`, `\r` and `\\`. Results of several `SELECT`s are separated by
+  an empty line.
+- With `--json`, each `SELECT` prints one line:
+  `{"line":3,"columns":["id","name"],"rows":[["1","bolt"]]}`, where `line` is
+  the line the statement starts on. Values are strings.
+- Messages from other statements are not printed. The first statement that
+  fails stops the run: its error and `line N: statement failed` go to stderr,
+  and statements before it stay applied.
+- There is no colour in batch output.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | every statement succeeded |
+| 1 | a statement failed, or the database could not be opened or written |
+| 2 | usage error, or the script could not be read |
+| 3 | `INVENTIXDB_USER` / `INVENTIXDB_PASSWORD` missing or rejected |
 
 ### Client-Server Mode
 
