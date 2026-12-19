@@ -7,6 +7,12 @@ inventixdb
 inventix-server
 inventix-client
 test_btree
+test_btree_narrow
+test_storage
+test_buffer_pool
+test_storage.tmp/
+open_partial_page.tmp/
+exit_on_failed_flush.tmp/
 test_runner
 test_memory
 test_network
@@ -26,12 +32,12 @@ docs/*.html
 *.log
 *.snap
 *.db
+*.db.ckpt
+*.ckpt.tmp
 
 # Test Files & Artifacts
 check.sql
 test_*.sql
-tests/
-src/test_*.c
 src/test_*.o
 
 # VS Code

@@ -182,7 +182,10 @@ static void pbkdf2_sha256(const char *password, const uint8_t *salt, size_t salt
     uint8_t T[32];
     
     size_t password_len = strlen(password);
-    uint8_t *message = malloc(password_len + salt_len + 4 + 64);
+    // The message is a 64-byte pad followed by either salt || INT(block)
+    // or a 32-byte hash, whichever is longer.
+    size_t tail_len = salt_len + 4 > 32 ? salt_len + 4 : 32;
+    uint8_t *message = malloc(64 + tail_len);
     
     // HMAC key preparation
     uint8_t key[64];

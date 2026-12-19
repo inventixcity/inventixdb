@@ -12,6 +12,7 @@
 #include "transaction.h"  // Transaction System
 #include "query_result.h" // Query Caching System
 #include "security.h"     // Security System (PBKDF2, RBAC, Sessions)
+#include "batch.h"        // Non-interactive mode
 
 // Forward-declare from auth.h (avoid User struct conflict with security.h)
 void auth_init(KVStore *store);
@@ -66,6 +67,7 @@ void print_help() {
     printf("   SHOW TABLES; / DEKHO TABLES;             - List Tables\n");
     printf("   SHOW DATABASES; / DEKHO DATABASES;       - List Databases\n");
     printf("   CHECKPOINT;                              - Force Save\n");
+    printf("   .btree                                   - Print each table's B+ tree\n");
     printf("   madad / help                             - Show this menu\n");
     printf("   bahar / exit / quit / niklo              - Quit CLI\n");
     printf(ANSI_MAGENTA "===============================" ANSI_RESET "\n\n");
@@ -151,7 +153,19 @@ static int cli_authenticate(SessionContext *ctx) {
     return -1;
 }
 
-int main() {
+static void print_usage(FILE *out) {
+    fprintf(out,
+        "usage: inventixdb                    interactive shell\n"
+        "       inventixdb --batch FILE [--json]\n"
+        "       inventixdb --batch - [--json] read statements from stdin\n"
+        "\n"
+        "Batch mode logs in as INVENTIXDB_USER with INVENTIXDB_PASSWORD, prints\n"
+        "SELECT results as TSV (or one JSON object per line with --json) and stops\n"
+        "with status 1 at the first failed statement, giving its line on stderr.\n"
+        "Status 2 is a usage error and 3 a failed login.\n");
+}
+
+static int run_repl(void) {
     // Load configuration
     config_init_defaults(&g_config);
     config_load(&g_config, "inventix.conf");
@@ -180,6 +194,12 @@ int main() {
 
     // Initialize Global Store
     KVStore *store = kv_create();
+    if (!store) {
+        fprintf(stderr, "InventixDB cannot start: the database in this directory could not be opened.\n");
+        LOG_ERROR("Could not open the database, exiting.");
+        query_cache_shutdown();
+        return 1;
+    }
     sys_init(store);
     auth_init(store);
     
@@ -188,14 +208,15 @@ int main() {
     
     // Initialize Session
     SessionContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
     strcpy(ctx.current_db, "public");
-    memset(ctx.current_user, 0, sizeof(ctx.current_user));
 
     // Authenticate user before entering REPL
     if (cli_authenticate(&ctx) != 0) {
         LOG_ERROR("Authentication failed — exiting.");
         security_shutdown();
         query_cache_shutdown();
+        kv_destroy(store);
         return 1;
     }
 
@@ -219,6 +240,11 @@ int main() {
             continue;
         }
 
+        if (strcmp(buffer, ".btree") == 0) {
+            kv_print_btree(store, stdout);
+            continue;
+        }
+
         TokenList *tokens = tokenize(buffer);
 
         if (tokens->count > 0 && tokens->tokens[0].type != TOKEN_EOF) {
@@ -236,7 +262,45 @@ int main() {
     security_save("security.dat");
     security_shutdown();
     query_cache_shutdown();
-    // kv_close(store); // TODO: Implement cleanup
+    // Writes the B+ tree pages to data.db and checkpoints the log.
+    if (kv_destroy(store) != 0) {
+        fprintf(stderr, "InventixDB could not write the database on exit; "
+                        "the log was kept and will be replayed on the next start.\n");
+        LOG_ERROR("Final flush failed, exiting with an error.");
+        return 1;
+    }
     LOG_INFO("InventixDB shutting down...");
     return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *batch_path = NULL;
+    int json = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--batch") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "inventixdb: --batch needs a file name or -\n");
+                print_usage(stderr);
+                return BATCH_USAGE;
+            }
+            batch_path = argv[++i];
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(stdout);
+            return 0;
+        } else {
+            fprintf(stderr, "inventixdb: unknown argument '%s'\n", argv[i]);
+            print_usage(stderr);
+            return BATCH_USAGE;
+        }
+    }
+    if (json && !batch_path) {
+        fprintf(stderr, "inventixdb: --json only applies to --batch\n");
+        return BATCH_USAGE;
+    }
+
+    if (batch_path) return batch_run(batch_path, json);
+    return run_repl();
 }

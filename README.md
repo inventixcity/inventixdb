@@ -239,10 +239,11 @@ The system supports both relational (SQL-style) and document (NoSQL) data models
 
 ### Prerequisites
 
-- GCC 7.0+ or MinGW-w64 (Windows)
+- GCC 7.0+ or Clang on Linux, or MinGW-w64 on Windows
 - GNU Make
 - pthread library
-- Windows: Winsock2, advapi32, mswsock (included in Windows SDK)
+- Windows: Winsock2, advapi32, mswsock (included in Windows SDK); the
+  Makefile links them only when building on Windows
 
 ### Build from Source
 
@@ -269,7 +270,6 @@ make test_btree        # B+ Tree tests
 | `inventix-server` | Network database server |
 | `inventix-client` | TCP client for connecting to the server |
 | `test_btree` | B+ Tree unit tests |
-| `test_runner` | Full test suite runner |
 
 ---
 
@@ -280,10 +280,41 @@ make test_btree        # B+ Tree tests
 ```bash
 # Start the interactive CLI
 ./inventixdb
-
-# Execute an SQL file
-./inventixdb < script.sql
 ```
+
+### Batch Mode
+
+`--batch` runs a script without a prompt, for use from shell scripts and CI:
+
+```bash
+export INVENTIXDB_USER=admin
+export INVENTIXDB_PASSWORD='...'     # never passed on the command line
+
+./inventixdb --batch script.sql          # results as TSV
+./inventixdb --batch - --json < script.sql   # statements from stdin, results as JSON
+```
+
+- Statements end with `;` and may span several lines. A `;` inside a quoted
+  string does not end a statement, and `-- ...` comments are ignored.
+- Only `SELECT` results are written to stdout. Each result is a header line
+  with the column names followed by one line per row, columns separated by
+  tabs; tab, newline, carriage return and backslash inside values are written
+  as `\t`, `\n`, `\r` and `\\`. Results of several `SELECT`s are separated by
+  an empty line.
+- With `--json`, each `SELECT` prints one line:
+  `{"line":3,"columns":["id","name"],"rows":[["1","bolt"]]}`, where `line` is
+  the line the statement starts on. Values are strings.
+- Messages from other statements are not printed. The first statement that
+  fails stops the run: its error and `line N: statement failed` go to stderr,
+  and statements before it stay applied.
+- There is no colour in batch output.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | every statement succeeded |
+| 1 | a statement failed, or the database could not be opened or written |
+| 2 | usage error, or the script could not be read |
+| 3 | `INVENTIXDB_USER` / `INVENTIXDB_PASSWORD` missing or rejected |
 
 ### Client-Server Mode
 
@@ -698,7 +729,7 @@ void mempool_free(MemPool *pool, void *ptr);
 inventixdb/
 |-- include/             # Header files (all module interfaces)
 |-- src/                 # Implementation files
-|-- tests/               # Test suite (test_runner, test_memory, test_network, test_crash_recovery)
+|-- tests/               # Unit tests (test_btree)
 |-- docs/                # Documentation
 |-- inventix.conf        # Default configuration file
 |-- Makefile             # Build configuration
@@ -721,7 +752,7 @@ make                    # Build all (CLI, server, client, test_btree)
 make inventixdb         # CLI tool only
 make inventix-server    # Server only
 make inventix-client    # Client only
-make test_runner        # Test suite runner
+make test               # Build and run the unit tests
 make clean              # Remove all build artifacts
 ```
 
@@ -730,23 +761,8 @@ make clean              # Remove all build artifacts
 ## Testing
 
 ```bash
-# B+ Tree unit tests
-./test_btree
-
-# Full test suite
-make test-suite
-
-# Memory management tests
-make test-memory
-
-# Network tests
-make test-network-suite
-
-# Crash recovery tests
-make test-crash
-
-# Run all tests
-make test-all
+# Build and run the unit tests (Linux and Windows)
+make test
 
 # Cluster testing (manual)
 make test-cluster
@@ -756,11 +772,10 @@ make test-cluster
 
 | Test | Description |
 |------|-------------|
-| test_btree | B+ Tree insert, search, split, delete |
-| test_runner | Comprehensive test suite across modules |
-| test_memory | Safe memory allocator, leak detection, overflow guards |
-| test_network | Network protocol, timeout handling |
-| test_crash_recovery | Crash recovery, WAL, snapshot restore |
+| test_btree | Leaf layout, ordered insert and search, persistence across a reopen |
+
+CI builds and runs the tests on Ubuntu (GCC and Clang), under AddressSanitizer
+and UndefinedBehaviorSanitizer, and on Windows with MinGW-w64.
 
 ---
 
