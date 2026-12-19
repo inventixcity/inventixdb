@@ -56,7 +56,7 @@ SRC_BACKUP = src/backup.c
 # NoSQL Document Store Module
 SRC_NOSQL = src/nosql.c
 
-SRC_CLI = src/main.c
+SRC_CLI = src/main.c src/batch.c
 SRC_SERVER = src/server.c src/distributed.c
 SRC_CLIENT = src/client.c
 SRC_TEST_BTREE = tests/test_btree.c
@@ -181,6 +181,8 @@ test: $(TARGET_TEST_BTREE) $(TARGET_TEST_BTREE_NARROW) $(TARGET_TEST_STORAGE) $(
 	sh tests/open_partial_page.sh $(TARGET_CLI)$(EXE_EXT)
 	@echo "--- Exiting when data.db cannot be written ---"
 	sh tests/exit_on_failed_flush.sh $(TARGET_CLI)$(EXE_EXT)
+	@echo "--- Batch mode ---"
+	sh tests/batch_mode.sh $(TARGET_CLI)$(EXE_EXT)
 
 # Cluster testing
 test-cluster: $(TARGET_SERVER) $(TARGET_CLIENT)

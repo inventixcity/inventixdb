@@ -12,6 +12,7 @@
 #include "transaction.h"  // Transaction System
 #include "query_result.h" // Query Caching System
 #include "security.h"     // Security System (PBKDF2, RBAC, Sessions)
+#include "batch.h"        // Non-interactive mode
 
 // Forward-declare from auth.h (avoid User struct conflict with security.h)
 void auth_init(KVStore *store);
@@ -152,7 +153,19 @@ static int cli_authenticate(SessionContext *ctx) {
     return -1;
 }
 
-int main() {
+static void print_usage(FILE *out) {
+    fprintf(out,
+        "usage: inventixdb                    interactive shell\n"
+        "       inventixdb --batch FILE [--json]\n"
+        "       inventixdb --batch - [--json] read statements from stdin\n"
+        "\n"
+        "Batch mode logs in as INVENTIXDB_USER with INVENTIXDB_PASSWORD, prints\n"
+        "SELECT results as TSV (or one JSON object per line with --json) and stops\n"
+        "with status 1 at the first failed statement, giving its line on stderr.\n"
+        "Status 2 is a usage error and 3 a failed login.\n");
+}
+
+static int run_repl(void) {
     // Load configuration
     config_init_defaults(&g_config);
     config_load(&g_config, "inventix.conf");
@@ -258,4 +271,36 @@ int main() {
     }
     LOG_INFO("InventixDB shutting down...");
     return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *batch_path = NULL;
+    int json = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--batch") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "inventixdb: --batch needs a file name or -\n");
+                print_usage(stderr);
+                return BATCH_USAGE;
+            }
+            batch_path = argv[++i];
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(stdout);
+            return 0;
+        } else {
+            fprintf(stderr, "inventixdb: unknown argument '%s'\n", argv[i]);
+            print_usage(stderr);
+            return BATCH_USAGE;
+        }
+    }
+    if (json && !batch_path) {
+        fprintf(stderr, "inventixdb: --json only applies to --batch\n");
+        return BATCH_USAGE;
+    }
+
+    if (batch_path) return batch_run(batch_path, json);
+    return run_repl();
 }
