@@ -224,6 +224,7 @@ static void make_long_name(char *buf, size_t len) {
 }
 
 static KVStore *open_store(SessionContext *session) {
+    memset(session, 0, sizeof(*session));
     KVStore *store = kv_create();
     sys_init(store);
     strcpy(session->current_db, "public");
@@ -446,6 +447,94 @@ static void test_partial_page_is_refused(void) {
  * the log, so the next open still has every row. Writes are made to fail by
  * reopening the pager's file read-only.
  */
+/* Runs one statement and returns what execute_query returned; a statement
+ * that does not parse counts as -2. */
+static int sql_status(KVStore *store, SessionContext *session, const char *sql) {
+    FILE *out = fopen("sql_output.tmp", "w+b");
+    if (!out) {
+        perror("sql_output.tmp");
+        exit(2);
+    }
+    int status = -2;
+    TokenList *tokens = tokenize(sql);
+    ASTNode *ast = parse(tokens);
+    if (ast) status = execute_query(ast, store, session, out);
+    free_token_list(tokens);
+    fclose(out);
+    remove("sql_output.tmp");
+    return status;
+}
+
+/* Value of row `row`, column `col` of a captured result set, or NULL. */
+static const char *result_cell(const ResultSet *rs, int row, int col) {
+    const ResultRow *r = rs ? rs->rows : NULL;
+    for (int i = 0; r && i < row; i++) r = r->next;
+    if (!r || col >= r->column_count) return NULL;
+    return r->values[col];
+}
+
+static int cell_is(const ResultSet *rs, int row, int col, const char *want) {
+    const char *got = result_cell(rs, row, col);
+    return got && strcmp(got, want) == 0;
+}
+
+static void test_statement_status_and_captured_rows(void) {
+    SessionContext session;
+    remove_store_files();
+    KVStore *store = open_store(&session);
+    CHECK(store != NULL);
+    if (!store) return;
+
+    /* Each statement reports whether it failed. */
+    CHECK(sql_status(store, &session, "CREATE TABLE pets (id INT PRIMARY KEY, kind TEXT, age INT);") == 0);
+    CHECK(sql_status(store, &session, "CREATE TABLE pets (id INT PRIMARY KEY);") == -1);
+    CHECK(sql_status(store, &session, "INSERT INTO pets VALUES (1, 'cat', 4), (2, 'dog', 7), (3, 'cat', 2);") == 0);
+    CHECK(sql_status(store, &session, "INSERT INTO pets VALUES (2, 'owl', 1);") == -1);
+    CHECK(sql_status(store, &session, "SELECT * FROM nothing;") == -1);
+    CHECK(sql_status(store, &session, "UPDATE pets SET kind = 'fox' WHERE id = 99;") == -1);
+    CHECK(sql_status(store, &session, "USE nowhere;") == -1);
+    /* A failure does not stick to the next statement. */
+    CHECK(sql_status(store, &session, "SELECT * FROM pets;") == 0);
+    CHECK(session.results == NULL);
+
+    /* In capture mode SELECT hands its rows over instead of printing. */
+    session.capture_results = 1;
+    char *printed = run_sql(store, &session, "SELECT * FROM pets ORDER BY id;");
+    CHECK(count_occurrences(printed, "cat") == 0);
+    free(printed);
+    ResultSet *rs = session.results;
+    CHECK(rs != NULL && rs->column_count == 3 && rs->row_count == 3);
+    if (rs && rs->column_count == 3) {
+        CHECK(strcmp(rs->column_names[0], "id") == 0);
+        CHECK(strcmp(rs->column_names[2], "age") == 0);
+    }
+    CHECK(cell_is(rs, 0, 0, "1") && cell_is(rs, 1, 1, "dog") && cell_is(rs, 2, 2, "2"));
+
+    /* A full scan without ORDER BY or LIMIT is captured too. */
+    exec_sql(store, &session, "SELECT kind FROM pets WHERE id = 2;");
+    rs = session.results;
+    CHECK(rs != NULL && rs->row_count == 1 && rs->column_count == 1);
+    CHECK(cell_is(rs, 0, 0, "dog"));
+
+    /* Grouped rows are captured and ordered like any others; they used to be
+     * dropped whenever the query also had ORDER BY or LIMIT. */
+    exec_sql(store, &session, "SELECT kind, COUNT(*) FROM pets GROUP BY kind ORDER BY kind;");
+    rs = session.results;
+    CHECK(rs != NULL && rs->row_count == 2);
+    CHECK(cell_is(rs, 0, 0, "cat") && cell_is(rs, 0, 1, "2"));
+    CHECK(cell_is(rs, 1, 0, "dog") && cell_is(rs, 1, 1, "1"));
+
+    session.capture_results = 0;
+    char *grouped = run_sql(store, &session, "SELECT kind, COUNT(*) FROM pets GROUP BY kind LIMIT 5;");
+    CHECK(count_occurrences(grouped, "cat") == 1 && count_occurrences(grouped, "dog") == 1);
+    free(grouped);
+
+    if (session.results) result_set_free(session.results);
+    session.results = NULL;
+    CHECK(kv_destroy(store) == 0);
+    remove_store_files();
+}
+
 static void test_failed_final_flush_keeps_the_log(void) {
     enum { N = 40 };
     char sql[160], name[32];
@@ -517,6 +606,7 @@ int main(int argc, char **argv) {
         test_many_keys_and_deletes();
         test_partial_page_is_refused();
         test_failed_final_flush_keeps_the_log();
+        test_statement_status_and_captured_rows();
     }
 
     if (g_failures) {

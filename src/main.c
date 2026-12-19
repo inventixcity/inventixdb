@@ -195,8 +195,8 @@ int main() {
     
     // Initialize Session
     SessionContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
     strcpy(ctx.current_db, "public");
-    memset(ctx.current_user, 0, sizeof(ctx.current_user));
 
     // Authenticate user before entering REPL
     if (cli_authenticate(&ctx) != 0) {

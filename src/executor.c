@@ -150,53 +150,60 @@ void update_bucket(ScanContext *ctx, char *groupKey, char **row_values) {
     }
 }
 
+// Formats projected column i of a group bucket into buf.
+static const char *group_cell(ScanContext *ctx, GroupBucket *b, int i, char *buf, size_t size) {
+    int func = ctx->proj_func_types[i];
+    if (func == 1) { // COUNT
+        snprintf(buf, size, "%d", b->count);
+    } else if (func == 2) { // SUM
+        snprintf(buf, size, "%.2f", b->sum_val);
+    } else if (func == 3) { // AVG
+        if (b->count > 0) snprintf(buf, size, "%.2f", b->sum_val / b->count);
+        else snprintf(buf, size, "0");
+    } else if (func == 4) { // MAX
+        snprintf(buf, size, "%.2f", b->max_val);
+    } else if (func == 5) { // MIN
+        snprintf(buf, size, "%.2f", b->min_val);
+    } else if (ctx->proj_indices[i] == ctx->group_col_idx) {
+        return b->key;
+    } else {
+        return "..."; // Cannot ensure value for non-grouped cols
+    }
+    return buf;
+}
+
 void print_groups(ScanContext *ctx) {
-    // Print Header matching executed SELECT
-    // ... (Already printed by execute_select) ...
-    // But we need to format the rows.
-    
+    // The header was already printed by execute_select.
     GroupBucket *b = ctx->groups;
     while(b) {
         fprintf(ctx->out, "  \033[36m| \033[0m");
-
-        // We iterate through PROJECTIONS
-        // If projection is 'group_key', print key.
-        // If projection is 'COUNT', print b->count.
-        // If projection is 'SUM', print b->sum.
-        
         for(int i=0; i<ctx->proj_count; i++) {
-            int func = ctx->proj_func_types[i];
-            
             char buf[64];
-            if (func == 1) { // COUNT
-                sprintf(buf, "%d", b->count);
-                print_cell(ctx->out, buf);
-            } else if (func == 2) { // SUM
-                sprintf(buf, "%.2f", b->sum_val);
-                print_cell(ctx->out, buf);
-            } else if (func == 3) { // AVG
-                if (b->count > 0) sprintf(buf, "%.2f", b->sum_val / b->count);
-                else sprintf(buf, "0");
-                print_cell(ctx->out, buf);
-            } else if (func == 4) { // MAX
-                sprintf(buf, "%.2f", b->max_val);
-                print_cell(ctx->out, buf);
-            } else if (func == 5) { // MIN
-                sprintf(buf, "%.2f", b->min_val);
-                print_cell(ctx->out, buf);
-            } else {
-                // Must be the group identifier or something else
-                // Check if this column is the group column
-                if (ctx->proj_indices[i] == ctx->group_col_idx) {
-                    print_cell(ctx->out, b->key);
-                } else {
-                    print_cell(ctx->out, "..."); // Cannot ensure value for non-grouped cols
-                }
-            }
+            print_cell(ctx->out, (char *)group_cell(ctx, b, i, buf, sizeof(buf)));
         }
         fprintf(ctx->out, "\n");
         b = b->next;
     }
+}
+
+// Adds one row per group bucket to ctx->result_set and frees the buckets.
+static void groups_to_result_set(ScanContext *ctx) {
+    char **vals = ctx->proj_count > 0 ? malloc(sizeof(char *) * ctx->proj_count) : NULL;
+    char (*bufs)[64] = ctx->proj_count > 0 ? malloc(sizeof(*bufs) * ctx->proj_count) : NULL;
+    while (ctx->groups) {
+        GroupBucket *b = ctx->groups;
+        if (vals && bufs) {
+            for (int i = 0; i < ctx->proj_count; i++) {
+                vals[i] = (char *)group_cell(ctx, b, i, bufs[i], sizeof(bufs[i]));
+            }
+            result_set_add_row(ctx->result_set, vals, ctx->proj_count);
+        }
+        ctx->groups = b->next;
+        free(b->key);
+        free(b);
+    }
+    free(vals);
+    free(bufs);
 }
 
 char* execute_scalar_subquery(ASTNode *node, KVStore *store, SessionContext *session) {
@@ -477,6 +484,7 @@ void execute_create_table(ASTNode *node, KVStore *store, SessionContext *ctx, FI
     
     // Check if table exists
     if (kv_get(store, key) != NULL) {
+        ctx->failed = 1;
         fprintf(out, "Error: Table '%s' already exists.\n", node->data.create_table.table_name);
         free(key);
         return;
@@ -555,6 +563,7 @@ void execute_insert(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         while(curr && k < pkIdx) { curr=curr->next; k++; }
         
         if (!curr) { 
+            ctx->failed = 1;
             fprintf(out, "Error: PK value missing in row %d\n", count+1); 
             currentRow = currentRow->next;
             continue; 
@@ -599,6 +608,7 @@ void execute_insert(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         
         // Duplicate Check
         if (kv_get(store, key) != NULL) {
+            ctx->failed = 1;
             fprintf(out, "Warning: Duplicate entry for Primary Key '%s' (Skipped).\n", finalId);
             free(key);
             currentRow = currentRow->next;
@@ -687,7 +697,8 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
     ctx.rows_found = 0;
     
     // Check if buffered mode needed (ORDER BY or LIMIT present)
-    int needs_buffering = (node->data.select.order_by_count > 0 || node->data.select.limit > 0);
+    int needs_buffering = (node->data.select.order_by_count > 0 || node->data.select.limit > 0 ||
+                           session->capture_results);
     ctx.buffer_mode = needs_buffering;
     ctx.result_set = NULL;
 
@@ -729,6 +740,7 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
     char *key = sys_generate_key_schema(session->current_db, ctx.table_name);
     Value *schemaVal = kv_get(store, key);
     if (!schemaVal) {
+            session->failed = 1;
             fprintf(out, "Error: Table '%s' does not exist.\n", ctx.table_name);
             free(key);
             return;
@@ -840,6 +852,7 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
                 }
             }
             if (found == -1) {
+                session->failed = 1;
                 fprintf(out, "Error: Unknown Group By column '%s'\n", gName);
                 ctx.group_by_active = 0; // Disable to fail gracefully
             } else {
@@ -855,7 +868,10 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
     // Create ResultSet for buffered mode
     if (ctx.buffer_mode) {
         int result_col_count = ctx.proj_count > 0 ? ctx.proj_count : ctx.col_count;
-        ctx.result_set = result_set_create(result_col_count);
+        // Start with no columns: result_set_add_column appends, so creating
+        // the set with result_col_count slots left that many unnamed columns
+        // in front of the real ones (and ORDER BY crashed on their NULL names).
+        ctx.result_set = result_set_create(0);
         
         // Set column names and types
         for (int i = 0; i < result_col_count; i++) {
@@ -930,6 +946,12 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
     
     // Handle buffered results: ORDER BY, then LIMIT, then print
     if (ctx.buffer_mode && ctx.result_set) {
+        // Grouped rows live in the buckets, not in the result set; move them
+        // over so ORDER BY and LIMIT apply to them as well.
+        if (ctx.group_by_active) {
+            groups_to_result_set(&ctx);
+        }
+
         // Apply ORDER BY
         if (node->data.select.order_by_count > 0) {
             SortSpec *specs = malloc(node->data.select.order_by_count * sizeof(SortSpec));
@@ -963,6 +985,14 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
             result_set_limit(ctx.result_set, node->data.select.limit, node->data.select.offset);
         }
         
+        if (session->capture_results) {
+            if (session->results) result_set_free(session->results);
+            session->results = ctx.result_set;
+            ctx.result_set = NULL;
+        }
+    }
+
+    if (ctx.buffer_mode && ctx.result_set) {
         // Print header
         int print_cols = ctx.result_set->column_count;
         fprintf(out, "\n  \033[33m+");
@@ -996,7 +1026,7 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
         // Free ResultSet
         result_set_free(ctx.result_set);
         ctx.result_set = NULL;
-    } else {
+    } else if (!ctx.buffer_mode) {
         // Non-buffered mode: groups and footer handling
         
         if (ctx.group_by_active) {
@@ -1004,6 +1034,7 @@ void execute_select(ASTNode *node, KVStore *store, SessionContext *session, FILE
              // Cleanup Groups
              while(ctx.groups) {
                  GroupBucket *n = ctx.groups->next;
+                 free(ctx.groups->key);
                  free(ctx.groups);
                  ctx.groups = n;
              }
@@ -1041,6 +1072,7 @@ void execute_create_user(ASTNode *node, KVStore *store, SessionContext *ctx, FIL
     if (auth_create_user(store, node->data.create_user.username, node->data.create_user.password)) {
         fprintf(out, "User '%s' created.\n", node->data.create_user.username);
     } else {
+        ctx->failed = 1;
         fprintf(out, "Error: User '%s' already exists.\n", node->data.create_user.username);
     }
 }
@@ -1050,6 +1082,7 @@ void execute_create_db(ASTNode *node, KVStore *store, SessionContext *ctx, FILE 
     if (sys_create_db(store, node->data.create_db.db_name)) {
         fprintf(out, "Database '%s' created.\n", node->data.create_db.db_name);
     } else {
+        ctx->failed = 1;
         fprintf(out, "Error: Database '%s' already exists.\n", node->data.create_db.db_name);
     }
 }
@@ -1064,12 +1097,14 @@ void execute_drop_db(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *o
     
     // Cannot drop 'public'
     if (strcmp(dbname, "public") == 0) {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Cannot drop the default database 'public'.\n" ANSI_RESET);
         return;
     }
     
     // Cannot drop database you're currently using
     if (strcmp(dbname, ctx->current_db) == 0) {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Cannot drop database '%s' — you are currently using it. Switch first with USE <other_db>.\n" ANSI_RESET, dbname);
         return;
     }
@@ -1078,8 +1113,10 @@ void execute_drop_db(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *o
     if (result == 1) {
         fprintf(out, ANSI_GREEN "Database '%s' dropped successfully.\n" ANSI_RESET, dbname);
     } else if (result == 0) {
+        ctx->failed = 1;
         fprintf(out, "Error: Database '%s' does not exist.\n", dbname);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Cannot drop database '%s'.\n" ANSI_RESET, dbname);
     }
 }
@@ -1159,6 +1196,7 @@ void execute_doc_remove(ASTNode *node, KVStore *store, SessionContext *ctx, FILE
          fprintf(out, "Document removed: %s\n", key);
          return;
      } 
+     ctx->failed = 1;
      fprintf(out, "Error: Document not found.\n");
 }
 
@@ -1187,6 +1225,7 @@ void execute_delete(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
     }
     // Fallback: If NIKALO command doesn't match ID lookup, we need generic scan-and-delete.
     // Assuming simple ID delete for this step based on prompt requirements.
+    ctx->failed = 1;
     fprintf(out, "Generic Delete requires ID currently (e.g. id=1).\n");
 }
 
@@ -1201,6 +1240,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
     char *metaKey = sys_generate_key_schema(ctx->current_db, table_name);
     Value *schemaVal = kv_get(store, metaKey);
     if (!schemaVal || !schemaVal->data) {
+        ctx->failed = 1;
         fprintf(out, "Error: Table '%s' does not exist.\n", table_name);
         free(metaKey);
         return;
@@ -1242,6 +1282,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
             }
         }
         if (!found) {
+            ctx->failed = 1;
             fprintf(out, "Error: Column '%s' does not exist in table '%s'.\n", 
                     node->data.update_stmt.set_columns[i], table_name);
             for (int j = 0; j < col_count; j++) { free(col_names[j]); free(col_types[j]); }
@@ -1273,6 +1314,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
                 Value *row_val = kv_get(store, key);
                 
                 if (!row_val || !row_val->data) {
+                    ctx->failed = 1;
                     fprintf(out, "Error: Row with id=%s not found.\n", where_val);
                     free(key);
                     for (int j = 0; j < col_count; j++) { free(col_names[j]); free(col_types[j]); }
@@ -1283,6 +1325,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
                 int val_count = 0;
                 char **values = row_deserialize(row_val->data, row_val->size, &val_count);
                 if (!values) {
+                    ctx->failed = 1;
                     fprintf(out, "Error: Could not deserialize row data.\n");
                     free(key);
                     for (int j = 0; j < col_count; j++) { free(col_names[j]); free(col_types[j]); }
@@ -1330,6 +1373,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
                 }
                 
                 if (!new_row) {
+                    ctx->failed = 1;
                     fprintf(out, "Error: Could not serialize updated row.\n");
                     free(key);
                     for (int j = 0; j < col_count; j++) { free(col_names[j]); free(col_types[j]); }
@@ -1350,6 +1394,7 @@ void execute_update(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
     
     // Generic scan update (without WHERE or complex WHERE)
     // TODO: Implement full table scan update
+    ctx->failed = 1;
     fprintf(out, "UPDATE without id=X condition not fully implemented. Use: UPDATE table SET col=val WHERE id=X;\n");
     
     for (int j = 0; j < col_count; j++) { free(col_names[j]); free(col_types[j]); }
@@ -1360,6 +1405,7 @@ void execute_drop_table(ASTNode *node, KVStore *store, SessionContext *ctx, FILE
     
     Value *schemaVal = kv_get(store, metaKey);
     if (schemaVal == NULL) {
+        ctx->failed = 1;
         fprintf(out, "Error: Table '%s' does not exist.\n", node->data.drop_table.table_name);
         free(metaKey);
         return;
@@ -1396,6 +1442,7 @@ void execute_checkpoint(ASTNode *node, KVStore *store, SessionContext *ctx, FILE
     (void)ctx;
     fprintf(out, "Initiating Checkpoint...\n");
     if (kv_snapshot(store) != 0) {
+        ctx->failed = 1;
         fprintf(out, "Checkpoint failed: the database could not be written. The log was kept.\n");
         return;
     }
@@ -1429,6 +1476,7 @@ void execute_use_db(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         strcpy(ctx->current_db, node->data.use_db.db_name);
         fprintf(out, ANSI_GREEN "Switched to database '%s'.\n" ANSI_RESET, ctx->current_db);
     } else {
+        ctx->failed = 1;
         fprintf(out, "Error: Database '%s' does not exist.\n", node->data.use_db.db_name);
     }
 }
@@ -1446,6 +1494,7 @@ void execute_begin(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *out
                 txn_get_id());
         LOG_INFO("Transaction %lu started by %s", txn_get_id(), ctx->current_user);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Could not start transaction. " 
                 "Another transaction may already be active.\n" ANSI_RESET);
     }
@@ -1466,6 +1515,7 @@ void execute_commit(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         // Force checkpoint after commit for durability
         kv_snapshot(store);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: No active transaction to commit.\n" ANSI_RESET);
     }
 }
@@ -1484,6 +1534,7 @@ void execute_rollback(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *
                     sp_name);
             LOG_WARN("Transaction %lu rolled back to savepoint '%s'", txn_id, sp_name);
         } else {
+            ctx->failed = 1;
             fprintf(out, ANSI_RED "Error: Savepoint '%s' not found.\n" ANSI_RESET, 
                     sp_name);
         }
@@ -1495,6 +1546,7 @@ void execute_rollback(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *
         fprintf(out, ANSI_YELLOW "Transaction %lu rolled back.\n" ANSI_RESET, txn_id);
         LOG_WARN("Transaction %lu rolled back", txn_id);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: No active transaction to rollback.\n" ANSI_RESET);
     }
 }
@@ -1506,6 +1558,7 @@ void execute_savepoint(ASTNode *node, KVStore *store, SessionContext *ctx, FILE 
     const char *sp_name = node->data.transaction.savepoint_name;
     
     if (!sp_name) {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Savepoint name required.\n" ANSI_RESET);
         return;
     }
@@ -1514,6 +1567,7 @@ void execute_savepoint(ASTNode *node, KVStore *store, SessionContext *ctx, FILE 
         fprintf(out, ANSI_GREEN "Savepoint '%s' created.\n" ANSI_RESET, sp_name);
         LOG_DEBUG("Savepoint '%s' created in transaction %lu", sp_name, txn_get_id());
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Could not create savepoint. " 
                 "Ensure a transaction is active.\n" ANSI_RESET);
     }
@@ -1526,6 +1580,7 @@ void execute_release_savepoint(ASTNode *node, KVStore *store, SessionContext *ct
     const char *sp_name = node->data.transaction.savepoint_name;
     
     if (!sp_name) {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Savepoint name required.\n" ANSI_RESET);
         return;
     }
@@ -1533,6 +1588,7 @@ void execute_release_savepoint(ASTNode *node, KVStore *store, SessionContext *ct
     if (txn_release_savepoint(sp_name) == 0) {
         fprintf(out, ANSI_GREEN "Savepoint '%s' released.\n" ANSI_RESET, sp_name);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Savepoint '%s' not found.\n" ANSI_RESET, sp_name);
     }
 }
@@ -1551,6 +1607,7 @@ void execute_alter_table(ASTNode *node, KVStore *store, SessionContext *ctx, FIL
     Value *metaVal = kv_get(store, metaKey);
     
     if (!metaVal) {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Error: Table '%s' does not exist.\n" ANSI_RESET, table);
         return;
     }
@@ -1611,6 +1668,7 @@ void execute_alter_table(ASTNode *node, KVStore *store, SessionContext *ctx, FIL
             break;
             
         default:
+            ctx->failed = 1;
             fprintf(out, ANSI_RED "Unknown ALTER TABLE operation.\n" ANSI_RESET);
     }
 }
@@ -1652,6 +1710,7 @@ void execute_backup(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
                  (unsigned long long)result.rows_backed,
                  node->data.backup_restore.path);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Backup failed: %s\n" ANSI_RESET, result.error_message);
     }
 }
@@ -1686,6 +1745,7 @@ void execute_restore(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *o
                  (unsigned long long)result.rows_restored,
                  node->data.backup_restore.path);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Restore failed: %s\n" ANSI_RESET, result.error_message);
     }
 }
@@ -1705,6 +1765,7 @@ void execute_export(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         fprintf(out, ANSI_GREEN "Export completed: %llu rows.\n" ANSI_RESET,
                 (unsigned long long)result.rows_backed);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Export failed: %s\n" ANSI_RESET, result.error_message);
     }
 }
@@ -1724,6 +1785,7 @@ void execute_import(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *ou
         fprintf(out, ANSI_GREEN "Import completed: %llu rows.\n" ANSI_RESET,
                 (unsigned long long)result.rows_restored);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Import failed: %s\n" ANSI_RESET, result.error_message);
     }
 }
@@ -1777,6 +1839,7 @@ void execute_nosql_upsert(ASTNode *node, KVStore *store, SessionContext *ctx, FI
         fprintf(out, ANSI_GREEN "Document upserted with _id: %s\n" ANSI_RESET, doc->_id);
         nosql_doc_free(doc);
     } else {
+        ctx->failed = 1;
         fprintf(out, ANSI_RED "Upsert failed.\n" ANSI_RESET);
     }
 }
@@ -1822,8 +1885,9 @@ void execute_nosql_aggregate(ASTNode *node, KVStore *store, SessionContext *ctx,
     nosql_pipeline_free(pipeline);
 }
 
-void execute_query(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *out) {
-    if (!node) return;
+int execute_query(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *out) {
+    if (!node) return -1;
+    ctx->failed = 0;
     switch(node->type) {
         case NODE_CMD_CREATE_TABLE:
             execute_create_table(node, store, ctx, out);
@@ -1927,6 +1991,8 @@ void execute_query(ASTNode *node, KVStore *store, SessionContext *ctx, FILE *out
             execute_nosql_aggregate(node, store, ctx, out);
             break;
         default:
+            ctx->failed = 1;
             fprintf(out, ANSI_RED "Executor: Unknown node type %d.\n" ANSI_RESET, node->type);
     }
+    return ctx->failed ? -1 : 0;
 }
